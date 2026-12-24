@@ -654,12 +654,7 @@ fi''')
         self.assertFalse((self.base / "invalid").exists())
         self.assertFalse(list((self.repo / ".git").glob("sap-stage-*")))
 
-    def test_other_commits_hooks_filters_and_sparse_checkout_delegate(self):
-        (self.repo / "later").write_text("later")
-        self.commit()
-        result = self.git("sap", "new", "--detach", "../old", "HEAD~1")
-        self.assertIn(b"git worktree add", result.stderr)
-        self.assertFalse((self.base / "old/later").exists())
+    def test_hooks_filters_and_sparse_checkout_delegate(self):
         hook = self.repo / ".git/hooks/post-checkout"
         hook.write_text('#!/bin/sh\nprintf "%s" "$3" >> hook-ran\n')
         hook.chmod(0o755)
@@ -671,6 +666,98 @@ fi''')
         self.assertIn(b"checkout filter", self.git("sap", "new", "-d", "../filtered").stderr)
         self.git("sparse-checkout", "set", "dir")
         self.assertIn(b"git worktree add", self.git("sap", "new", "-d", "../sparse").stderr)
+
+    def test_other_start_points_share_files(self):
+        old = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.repo / "later").write_text("later")
+        (self.repo / "file").write_text("two\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+        self.git("config", "remote.origin.url", ".")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.native("--detach", "../old", "HEAD~1")
+        self.native("-b", "feature", "../feature", "origin/main")
+        self.native("../reopened", "feature~0")
+        for name in ("old", "feature", "reopened"):
+            wt = self.base / name
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt).stdout.strip(), old)
+            self.assertEqual((wt / "file").read_text(), "one\n")
+            self.assertFalse((wt / "later").exists())
+            self.assertEqual(self.git("status", "--porcelain", cwd=wt).stdout, b"")
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "feature@{upstream}").stdout, b"origin/main\n")
+
+    def test_closest_ready_worktree_lends_files(self):
+        self.git("worktree", "add", "-q", "--detach", "../near")
+        near = self.base / "near"
+        for i in range(8):
+            (self.repo / f"new{i}").write_text(f"{i}")
+        self.commit()
+        lender = lambda result: re.search(rb"cloning from (.*)", result.stderr)[1].decode()
+        self.git("branch", "old", "HEAD~1")
+        self.assertEqual(lender(self.native("../a", "old")), str(near))
+        # Fewest changed paths wins when no worktree has the exact commit.
+        (near / "file").write_text("near\n")
+        self.git("commit", "-qam", "near", cwd=near)
+        target = self.git("commit-tree", "-p", "old", "-m", "x", "HEAD^{tree}", cwd=near).stdout.decode().strip()
+        self.git("worktree", "remove", "--force", "../a")
+        self.assertEqual(lender(self.native("-d", "../b", target)), str(near))
+        self.assertEqual((self.base / "b/file").read_text(), "near\n")
+        # A worktree Git is still filling has no index and cannot lend.
+        self.git("worktree", "add", "-q", "--no-checkout", "--detach", "../empty", "old")
+        self.git("worktree", "remove", "--force", "../b")
+        self.assertNotEqual(lender(self.native("-d", "../c", "old")), str(self.base / "empty"))
+
+    def test_hooks_path_runs_the_same_hooks_as_git(self):
+        for value in ("hooks", str(self.repo / "hooks")):
+            self.git("config", "core.hooksPath", value)
+            for name in ("post-checkout", "post-index-change"):
+                with self.subTest(value=value, name=name):
+                    self.native("-d", "../plain")
+                    self.git("worktree", "remove", "--force", "../plain")
+                    log = self.base / "log"
+                    hook = self.repo / "hooks" / name
+                    hook.parent.mkdir(exist_ok=True)
+                    hook.write_text(f'#!/bin/sh\necho ran >> "{log}"\n')
+                    hook.chmod(0o755)
+                    runs = []
+                    for command in (("worktree", "add"), ("sap", "new")):
+                        log.write_text("")
+                        self.git(*command, "-d", "../hooked")
+                        runs.append(log.read_text())
+                        self.git("worktree", "remove", "--force", "../hooked")
+                    self.assertEqual(runs[0], runs[1])
+                    if name == "post-checkout":
+                        self.assertEqual(runs[1], "ran\n")
+                    hook.unlink()
+
+    def test_current_worktree_lends_first_and_unborn_ones_are_harmless(self):
+        lender = lambda result: re.search(rb"cloning from (.*)", result.stderr)[1].decode()
+        self.git("worktree", "add", "-q", "--detach", "../linked")
+        linked = self.base / "linked"
+        result = subprocess.run([ROOT / "git-sap", "new", "-d", "../a"], cwd=linked, env=self.env, capture_output=True, check=True)
+        self.assertEqual(lender(result), str(linked))
+        self.git("worktree", "add", "-q", "--orphan", "-b", "unborn", "../unborn")
+        (self.base / "unborn/x").write_text("x")
+        self.git("add", "x", cwd=self.base / "unborn")
+        target = self.git("commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}").stdout.decode().strip()
+        self.assertEqual(lender(self.native("-d", "../b", target)), str(self.repo))
+
+    def test_ambiguous_or_moving_start_point_uses_git(self):
+        (self.repo / "later").write_text("later")
+        self.commit()
+        self.git("branch", "same", "HEAD")
+        self.git("tag", "same", "HEAD~1")
+        self.assertIn(b"ambiguous", self.git("sap", "new", "../same", "same").stderr)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.base / "same").stdout, b"")
+        self.git("branch", "moving", "HEAD~1")
+        self.wrap_git(f'''for arg; do
+    if [ "$arg" = read-tree ]; then "$REAL_GIT" -C "{self.repo}" update-ref refs/heads/moving main; fi
+done''')
+        # `git sap` would put the real Git ahead of the wrapper.
+        result = subprocess.run([ROOT / "git-sap", "new", "-d", "../wt", "moving"], cwd=self.repo,
+                                env=self.env, capture_output=True, timeout=30, check=True)
+        self.assertIn(b"moved during preparation", result.stderr)
+        self.assertTrue((self.base / "wt/later").exists())
 
     def test_non_utf8_argument_cannot_remove_a_different_checkout(self):
         self.native("-d", "../odd-\ufffd")

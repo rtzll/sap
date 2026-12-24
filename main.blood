@@ -13,8 +13,8 @@ git sap — Copy-on-write Git worktrees for Apple Silicon Macs
   git sap new -b feature/auth     # creates ../<repo>-feature-auth
   git sap new ../login fix/login  # checks out the existing fix/login branch
 
-For file sharing, use a new path on the same APFS volume and omit the
-start point or use HEAD. Other revisions go to Git. Removal keeps the branch.
+For file sharing, use a new path on the same APFS volume. Files come from
+the linked worktree closest to the start point. Removal keeps the branch.
 Use new or its alias add. See git worktree add -h for all Git options.
 
 Prewarming is off by default. `git sap warm main` prepares a spare now
@@ -74,6 +74,7 @@ priv fn check_destination(path: str, inferred: bool)
 // checkout we can predict before the destination is registered.
 priv struct Request {
     path: str,
+    start: str,
     infer_branch: bool,
 }
 
@@ -88,8 +89,9 @@ priv fn request(args: Vec<str>) -> Option<Request> {
     if index == 2 && (args[1].is_empty() || args[1].starts_with("-")) { return .None }
     if args[index].is_empty() || args[index].starts_with("-") { return .None }
     let implicit = args.len() == index + 1
-    if !implicit && args[index + 1] != "HEAD" { return .None }
-    .Some(Request { path: args[index].clone(), infer_branch: index == 0 && implicit })
+    let start = if implicit { "HEAD" } else { args[index + 1].clone() }
+    if start.is_empty() || start.starts_with("-") { return .None }
+    .Some(Request { path: args[index].clone(), start, infer_branch: index == 0 && implicit })
 }
 
 priv fn run() -> u8 needs { Checkout }
@@ -146,7 +148,7 @@ priv fn run() -> u8 needs { Checkout }
     } else if request(args) is .Some(req) {
         if attempt(req, args)? is .Some(code) { return code }
     } else {
-        trace("git worktree add (options or revision outside the HEAD fast path)")
+        trace("git worktree add (options outside the fast path)")
     }
     worktree("add", args, false)?
 }

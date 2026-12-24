@@ -46,6 +46,8 @@ priv fn check_config(text: str) -> Warming fails { Problem } {
             continue
         }
         if key == "core.repositoryformatversion" { continue }
+        // `source` looks for hooks in the directory this names.
+        if key == "core.hookspath" && fields.len() == 2 && !fields[1].is_empty() { continue }
         if key == "core.eol" && fields.len() == 2 && (fields[1] == "lf" || fields[1] == "native") { continue }
         if fields.len() == 2 && (key == "core.autocrlf" || key == "core.sparsecheckout"
             || key == "worktree.guessremote") && std.text.eq_ignore_ascii_case(fields[1], "false") {
@@ -68,17 +70,29 @@ priv fn source() -> (Repo, Warming)
             "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|worktree\\.guessremote)$",
         ]))?,
     }
-    if std.sys.Fs.exists(repo.hook)? || std.sys.Fs.exists("${repo.admin}/config.worktree")? {
-        fail Problem { why: "post-checkout hook or per-worktree config" }
-    }
     let warming = check_config(config)?
+    // Git would run these from the current worktree's hooks directory.
+    for name in ["post-checkout", "post-index-change"] {
+        if std.sys.Fs.exists("${repo.hooks}/$name")? { fail Problem { why: "$name hook" } }
+    }
+    if std.sys.Fs.exists("${repo.admin}/config.worktree")? { fail Problem { why: "per-worktree config" } }
     if enabled("SAP_NO_POOL") || enabled("SAP_NO_BULK") || enabled("SAP_NO_CLONE") { warming.allowed = false }
     (repo, warming)
+}
+
+// `git worktree add` prefers a branch over a tag with the same name, while
+// rev-parse prefers the tag. Leave that case to Git.
+priv fn start_commit(start: str) -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let commit = one_line(capture(git(["rev-parse", "--verify", "$start^{commit}"]))?)?
+    let tip = branch_tip("refs/heads/$start")?
+    if !tip.is_empty() && tip != commit { fail Problem { why: "ambiguous start point $start" } }
+    commit
 }
 
 priv fn preflight(req: Request) -> (Repo, Warming)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let (repo, warming) = source()?
+    repo.head = start_commit(req.start)?
     if std.sys.Fs.exists(req.path)? { fail Problem { why: "destination exists" } }
     let destination = std.sys.Fs.resolve(req.path)?
     let parent = std.path.parent(destination) ?? "/"
@@ -204,6 +218,8 @@ priv fn create(req: Request, args: Vec<str>, watcher: std.sys.SignalWatcher)
             },
             .None => prepare(repo, stage, watcher, mut timings, false)?,
         }
+        // A fetch can move a remote branch while files are cloned.
+        if start_commit(req.start)? != repo.head { fail Problem { why: "${req.start} moved during preparation" } }
         check_signal(watcher)?
         ready
     } catch {

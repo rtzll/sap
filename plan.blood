@@ -28,10 +28,71 @@ priv fn ancestors(root: str, groups: Map<str, Vec<u64>>) -> Set<str>
     parents
 }
 
+// Git writes a worktree's index last, so one without an index is still being
+// filled. Per-worktree config usually means a sparse checkout.
+priv fn lendable(root: str, volume: u64) -> bool needs { std.sys.Fs } {
+    let link = small_text("$root/.git").trim()
+    let admin = if link.starts_with("gitdir: /") {
+        link.replace("gitdir: ", "")
+    } else if link.starts_with("gitdir: ") {
+        "$root/${link.replace("gitdir: ", "")}"
+    } else {
+        "$root/.git"
+    }
+    let info = std.sys.Fs.stat(root) catch { std.sys.IoError { .. } => return false }
+    info.dev == volume && (std.sys.Fs.exists("$admin/index") ?? false)
+        && !(std.sys.Fs.exists("$admin/config.worktree") ?? true)
+}
+
+// Every clone is hashed against the target commit, so any linked worktree
+// can lend files. Take the current worktree or another at the same commit,
+// else the one whose commit has the fewest changed paths.
+priv fn choose_donor(repo: Repo) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let volume = std.sys.Fs.stat(repo.admin)?.dev
+    let roots: Vec<str> = []
+    let pairs = std.bytes.Bytes.new()
+    let root = ""
+    let exact = ""
+    for field in capture(git(["worktree", "list", "--porcelain", "-z"]))?.split("\0") {
+        if field.starts_with("worktree ") {
+            let parts = field.split("worktree ")
+            root = std.text.join(parts.slice(1, parts.len()), "worktree ")
+        } else if field.starts_with("HEAD ") && lendable(root, volume) {
+            let head = field.replace("HEAD ", "")
+            if head == repo.head && (exact.is_empty() || root == repo.root) { exact = root.clone() }
+            roots.push(root.clone())
+            pairs.push_str("${repo.head} $head\n")
+        }
+    }
+    if !exact.is_empty() { return exact }
+    if roots.is_empty() { return repo.root.clone() }
+    let text = feed(git(["diff-tree", "--stdin", "--always", "-r", "--no-renames", "--name-only"]), pairs) catch {
+        // An unborn or damaged worktree has no commit to compare.
+        Problem { .. } => return repo.root.clone(),
+        e => fail e,
+    }
+    // Each answer starts with the target commit, then lists changed paths.
+    let changed: Vec<u64> = []
+    for line in text.split("\n") {
+        if line == repo.head {
+            changed.push(0)
+        } else if !line.is_empty() && !changed.is_empty() {
+            changed[changed.len() - 1] += 1
+        }
+    }
+    if changed.len() != roots.len() { fail Problem { why: "cannot compare worktrees" } }
+    let best: u64 = 0
+    for i in 1..roots.len() {
+        if changed[i] < changed[best] { best = i }
+    }
+    roots[best].clone()
+}
+
 @derive(Copy)
 priv struct Job { id: u64, cloned: bool, text: bool }
 
-priv fn plan(repo: Repo, stage: Stage, entries: Vec<Entry>, policy: Policy, mask: u16, bulk: bool)
+priv fn plan(donor: str, stage: Stage, entries: Vec<Entry>, policy: Policy, mask: u16, bulk: bool)
     -> Vec<Job> needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, Darwin, std.sys.FsSys } fails { std.sys.IoError, Problem } {
     let groups: Map<str, Vec<u64>> = Map.new()
     for i in 0..entries.len() {
@@ -52,7 +113,7 @@ priv fn plan(repo: Repo, stage: Stage, entries: Vec<Entry>, policy: Policy, mask
             } else {
                 let dest = "${stage.tree}/$dir"
                 let copied = bulk && ids.len() >= 4
-                    && clone_leaf("${repo.root}/$dir", dest, entries, ids, mask)?
+                    && clone_leaf("$donor/$dir", dest, entries, ids, mask)?
                 if !copied { std.sys.Fs.create_dir(dest)? }
                 .Ok(copied)
             }

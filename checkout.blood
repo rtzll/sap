@@ -73,13 +73,12 @@ priv fn verify_clone(job: Job, dest: str, oid: [u8], mode: u16, mut buffer: std.
 
 // Workers pull the next available file as they finish. Only the caller
 // touches the index; every worker has its own bounded scratch space.
-priv fn batch(repo: Repo, stage: Stage, entries: Vec<Entry>, index: [u8], ids: Vec<Job>, mask: u16,
+priv fn batch(donor: str, width: u64, stage: Stage, entries: Vec<Entry>, index: [u8], ids: Vec<Job>, mask: u16,
               cursor: std.sync.Atomic<u64>, profile: bool)
     -> Vec<Clone> needs { std.os.Libc, Darwin, std.sys.FsSys, std.sys.Stdio }
     fails { Problem, std.os.Errno } {
     let clock = timer(profile)
     let cloning: u64 = 0
-    let width = repo.head.len() / 2
     let buffer = std.bytes.Bytes.new()
     let kept: Vec<Clone> = []
     loop {
@@ -91,7 +90,7 @@ priv fn batch(repo: Repo, stage: Stage, entries: Vec<Entry>, index: [u8], ids: V
         let mode = entries[id].mode & mask
         if !ids[i].cloned {
             let start = if profile { std.perf.now_ns() } else { 0 }
-            let copied = clone_file("${repo.root}/$path", dest)?
+            let copied = clone_file("$donor/$path", dest)?
             if profile { cloning += std.perf.now_ns() - start }
             if !copied { continue }
         }
@@ -134,7 +133,10 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
     let attrs = attributes(stage, entries)?
     let policy = conversions(attrs)?
     mark(mut timings, "attributes")
-    let ids = plan(repo, stage, entries, policy, mask, !enabled("SAP_NO_BULK"))?
+    let donor = choose_donor(repo)?
+    trace("cloning from $donor")
+    mark(mut timings, "donor")
+    let ids = plan(donor, stage, entries, policy, mask, !enabled("SAP_NO_BULK"))?
     let workers = std.num.min(std.tasks.Tasks.width(), 8)
     check_signal(watcher)?
     mark(mut timings, "plan")
@@ -142,7 +144,7 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
     let cursor = std.sync.Atomic.new(0u64)
     let jobs = Vec.filled(std.num.min(workers, ids.len()), 0u64)
     let results: Vec<Result<Vec<Clone>, Problem>> = std.tasks.par_map(jobs.view_of()) { _ =>
-        try { .Ok(batch(repo, stage, entries, index, ids, mask, cursor, profile)?) } catch {
+        try { .Ok(batch(donor, width, stage, entries, index, ids, mask, cursor, profile)?) } catch {
             std.os.Errno { code } => .Err(Problem { why: "cannot verify clone (errno $code)" }),
             Problem { why } => .Err(Problem { why }),
         }

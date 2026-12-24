@@ -7,7 +7,8 @@ test "recognize only supported HEAD checkouts" {
     assert request(["../wt"]) is .Some(Request { infer_branch: true, .. })
     assert request(["--no-checkout", "../wt"]).is_none()
     assert request(["-b", "bad"]).is_none()
-    assert request(["../wt", "HEAD~1"]).is_none()
+    assert request(["../wt", "HEAD~1"]) is .Some(Request { infer_branch: false, .. })
+    assert request(["../wt", "-"]).is_none()
     assert request(["-B", "danger", "../wt"]).is_none()
     assert request(["--", "-odd"]).is_none()
     assert sibling("/tmp/my repo", "feature/auth") == "/tmp/my repo-feature-auth"

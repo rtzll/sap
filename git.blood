@@ -78,7 +78,7 @@ priv struct Repo {
     root: str,
     admin: str,
     common: str,
-    hook: str,
+    hooks: str,
     head: str,
 }
 
@@ -86,7 +86,7 @@ priv fn inspect(dir: str) -> Repo
     needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let info = capture(git([
         "-C", dir.clone(), "rev-parse", "--path-format=absolute", "--show-toplevel",
-        "--absolute-git-dir", "--git-common-dir", "--git-path", "hooks/post-checkout",
+        "--absolute-git-dir", "--git-common-dir", "--git-path", "hooks",
         "--verify", "HEAD^{commit}",
     ]))?
     let fields = info.split("\n")
@@ -97,7 +97,7 @@ priv fn inspect(dir: str) -> Repo
     }
     Repo {
         root: fields[0].clone(), admin: fields[1].clone(), common: fields[2].clone(),
-        hook: fields[3].clone(), head: fields[4].clone(),
+        hooks: fields[3].clone(), head: fields[4].clone(),
     }
 }
 

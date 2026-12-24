@@ -23,7 +23,7 @@ Git worktrees already share history. Sap uses APFS copy-on-write clones to share
 
 ![Git writes two sets of blocks for the same file. With Sap, main and feature/auth have separate files backed by one set of APFS blocks.](docs/worktrees.svg)
 
-Sap checks each clone against `HEAD` in parallel. If you’ve edited or deleted a tracked file, Git writes the committed version in the new worktree.
+Sap checks each clone against the starting commit in parallel. If you’ve edited or deleted a tracked file, Git writes the committed version in the new worktree.
 
 Here’s what a second worktree cost on [Pulumi’s docs](docs/benchmark.md#pulumi-docs) (14,811 files):
 
@@ -60,7 +60,7 @@ Add `~/.local/bin` to your shell’s `PATH` to use `git-sap` in new terminals. T
 
 `git sap add` is an alias for `new`. Each checkout is an ordinary Git worktree. Git handles `list` and `remove`, including its usual checks for uncommitted changes.
 
-**For file sharing**, let Sap create a new folder on the same APFS volume. Omit the start point or use `HEAD`. If you start from a branch name or commit ID, Sap [uses `git worktree add`](docs/development.md#when-sap-uses-git).
+**For file sharing**, let Sap create a new folder on the same APFS volume. Any start point works, such as `origin/main`. Sap copies from the linked worktree whose commit is closest to it, so the saving depends on having one nearby. Some repositories [still use `git worktree add`](docs/development.md#when-sap-uses-git).
 
 **[Prewarming](docs/development.md#prewarming) is off by default.** With Git 2.54 or later, `git sap warm main` installs a local Git hook to keep one spare checkout of `main` ready. `git sap cool` removes the hook and spare.
 
