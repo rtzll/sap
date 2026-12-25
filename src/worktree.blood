@@ -142,7 +142,10 @@ priv fn install(repo: Repo, stage: Stage, dest: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.FsSys } fails { std.sys.IoError, Problem } {
     let target = inspect(dest)?
     let admin_parent = std.path.parent_view(target.admin) ?? ""
-    if target.root != dest || target.common != repo.common || target.admin == repo.admin
+    // Git can report the on-disk spelling of a case-insensitive APFS path.
+    let root = std.sys.Fs.lstat(dest)?
+    if !(root.kind is .Dir) || root.file_id() != std.sys.Fs.lstat(target.root)?.file_id()
+        || target.common != repo.common || target.admin == repo.admin
         || admin_parent != "${repo.common}/worktrees" || target.commit != repo.commit
         || !(std.sys.Fs.lstat("$dest/.git")?.kind is .File) {
         fail Problem { why: "registered checkout or HEAD changed during preparation" }
@@ -153,7 +156,10 @@ priv fn install(repo: Repo, stage: Stage, dest: str)
     }
     let path = one_line(link)?
     let back = if path.starts_with("/") { path } else { "${target.admin}/$path" }
-    if std.sys.Fs.resolve(back)? != "$dest/.git" {
+    let resolved = std.sys.Fs.resolve(back)?
+    let parent = std.path.parent_view(resolved) ?? ""
+    let name = std.path.file_name_view(resolved) ?? ""
+    if name != ".git" || std.sys.Fs.lstat(parent)?.file_id() != root.file_id() {
         fail Problem { why: "worktree registration points elsewhere" }
     }
     let index = "${target.admin}/index"

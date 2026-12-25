@@ -98,6 +98,20 @@ test "a foreign file created after registration survives" {
     }
 }
 
+test "registration accepts a destination parent with different capitalization" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-path-case-")?
+        defer tmp.close()?
+        let parent = tmp.join("MixedCase")?
+        std.sys.Fs.make_dir_all(parent)?
+        let alias = tmp.join("mixedcase")?
+        if !std.sys.Fs.exists(alias)? { return }
+        let r = seed(tmp.path())?
+        let _ = r.native(["-d", "$alias/wt"])?
+        compare(r, "$parent/wt")?
+    }
+}
+
 test "a competing index lock blocks installation" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-lock-")?
