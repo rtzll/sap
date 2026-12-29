@@ -8,7 +8,7 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
     let modes = [("100644", 0o100644u32), ("100755", 0o100755), ("120000", 0o120000)]
     let names = ["a", "dir/λ", "a tab\tand\nnewline", "long/path with spaces/文"]
     let info = ""
-    let data = std.bytes.Writer.new()
+    let data: Vec<u8> = []
     data.push_bytes("DIRC")
     data.push_u32_be(2)
     data.push_u32_be(count.to_u32())
@@ -20,21 +20,21 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
         let oid = Vec.filled(width, (i + 1).to_u8())
         oid[t.pick(width)] = t.pick(256).to_u8()
         info.push("$mode_text ${std.enc.hex_str(oid)} 0\t$path\0")
-        data.resize(start + 24, 0)
+        data.resize_u8(start + 24, 0)
         data.push_u32_be(mode)
-        data.resize(start + 40, 0)
+        data.resize_u8(start + 40, 0)
         data.push_bytes(oid)
         data.push_u16_be(path.len().to_u16())
         data.push_bytes(path)
-        data.push_u8(0)
-        while (data.len() - start) % 8 != 0 { data.push_u8(0) }
+        data.push(0)
+        while (data.len() - start) % 8 != 0 { data.push(0) }
         expected.push((move path, mode, start, move oid))
     }
     let written = build_v2_index(info, width) ?? return false
     if written.len() != data.len() + width || !std.bytes.eq(written.view_of()[..data.len()], data.view_of()) {
         return false
     }
-    data.resize(data.len() + width, 0)
+    data.resize_u8(data.len() + width, 0)
     let entries = inventory(data.view_of(), width) ?? return false
     if entries.len() != count { return false }
     for i in 0..count {
@@ -59,11 +59,11 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
         1 => data.put_u32_be(start + 24, 0o160000),
         2 => data.put_u16_be(name - 2, 0xfff),
         3 => data.put_u16_be(name - 2, 0x2000 | path.len().to_u16()),
-        4 => data.put_u8(name + path.len(), 'x'),
-        5 => data.put_u8(name, 0xff),
-        6 => data.put_u8(name, 0),
-        7 => data.put_u8(name, '/'),
-        _ => data.resize(t.pick(data.len()), 0),
+        4 => { data[name + path.len()] = 'x' },
+        5 => { data[name] = 0xff },
+        6 => { data[name] = 0 },
+        7 => { data[name] = '/' },
+        _ => data.resize_u8(t.pick(data.len()), 0),
     }
     (try inventory(data.view_of(), width)).is_err()
 }
