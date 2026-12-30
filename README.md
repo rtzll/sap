@@ -1,5 +1,7 @@
 # Sap
 
+[![BloodPkg](https://bloodpkg.org/badge/rtzll/sap.svg)](https://bloodpkg.org/pkg/rtzll/sap/)
+
 [![Creating a worktree for 14,811 files in pulumi/docs: Git takes 5.11 s, Twig 3.41 s and Sap 1.38 s, including the first git status.](docs/demo.gif)](docs/demo.mp4)
 
 **Git worktrees that share disk space and keep edits separate.** Sap uses APFS copy-on-write on macOS. You can also bring an existing build into the new worktree.
