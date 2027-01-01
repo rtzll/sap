@@ -1,0 +1,106 @@
+namespace tools
+
+test "doctor checks the committed paths and filters from any subdirectory" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-filter-")?
+        defer tmp.close()?
+        let r = seed(tmp.path(), "sha256")?
+        let sub = r.at("${r.dir}/dir")
+        let _ = r.git(["sap", "warm", "main"])?
+        let _ = r.git(["switch", "-qc", "topic"])?
+        std.sys.Fs.create_dir("${r.dir}/data")?
+        put("${r.dir}/data/.gitattributes", "*.bin filter=lfs\n")?
+        put("${r.dir}/data/tab\tand\nnewline.bin", "content")?
+        let _ = r.git(["add", "data"])?
+        assert sub.git(["sap", "doctor"])?.contains("Sharing: use")
+        r.commit()?
+        let _ = r.git(["rm", "-qr", "data"])?
+        let before = std.sys.Fs.read("${r.dir}/.git/index")?
+        let info = execute(sub.command("git", ["sap", "doctor"]), true)?
+        assert info.status is .Code { code: 1 }
+        assert info.stdout.contains("Checkout: checkout filter") && !info.stdout.contains("Sharing:")
+        assert info.stdout.contains("Prewarming: main (1/1 ready)")
+        assert std.sys.Fs.read("${r.dir}/.git/index")? == before
+        assert r.trace(["sap", "new", "-d", "../wt"])?.contains("git worktree add (checkout filter)")
+    }
+}
+
+test "doctor reports submodules at HEAD even when removed from the index" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-module-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let link = "160000,${r.rev()?},dir/module"
+        let _ = r.git(["update-index", "--add", "--cacheinfo", link])?
+        let _ = r.git(["commit", "-qm", "module"])?
+        let _ = r.git(["update-index", "--force-remove", "dir/module"])?
+        let info = execute(r.command("git", ["sap", "doctor"]), true)?
+        assert info.status is .Code { code: 1 } && !info.stdout.contains("Sharing:")
+        assert info.stdout.contains("Checkout: submodule or unsupported file type")
+        assert r.trace(["sap", "new", "-d", "../wt"])?.contains("git worktree add (submodule or unsupported file type)")
+    }
+}
+
+test "doctor fails when the tree or a committed attributes blob is missing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-objects-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        put("${r.dir}/dir/.gitattributes", "tool filter=lfs\n")?
+        r.commit()?
+        for id in [r.rev("HEAD:dir/.gitattributes")?, r.rev("HEAD^{tree}")?] {
+            std.sys.Fs.remove("${r.dir}/.git/objects/${id[..2]}/${id[2..id.len()]}")?
+            let info = execute(r.command("git", ["sap", "doctor"]), true)?
+            assert info.status is .Code { code: 1 } && !info.stdout.contains("Sharing:")
+            assert info.stdout.contains("Checkout: cannot inspect HEAD")
+        }
+    }
+}
+
+test "doctor matches checkout despite attribute warnings and Git tracing" {
+    provide { std.sys.Host, std.os.Libc } {
+        for path in [".gitattributes", ".git/info/attributes"] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-doctor-warning-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            put("${r.dir}/$path", "!foo text\n*.bin filter=lfs\n")?
+            put("${r.dir}/file", "two\n")?
+            r.commit()?
+            // Git warns about the negative pattern but processes the remaining rules.
+            assert r.trace(["check-attr", "--source=HEAD", "--all", "file"])?.contains("warning:")
+            assert r.git(["sap", "doctor"])?.contains("Sharing: use")
+            let _ = r.native(["-d", "../plain"])?
+            let traced = r.clone()
+            traced.env.insert("GIT_TRACE", "1")
+            assert traced.git(["sap", "doctor"])?.contains("Sharing: use")
+
+            put("${r.dir}/asset.bin", "data")?
+            r.commit()?
+            let info = execute(r.command("git", ["sap", "doctor"]), true)?
+            assert info.status is .Code { code: 1 } && !info.stdout.contains("Sharing:")
+            assert info.stdout.contains("Checkout: checkout filter")
+            assert r.trace(["sap", "new", "-d", "../filtered"])?.contains("git worktree add (checkout filter)")
+        }
+    }
+}
+
+test "doctor distinguishes unsupported check-attr --source from failed or malformed inspection" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-attr-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let cases = [
+            ("echo \"error: unknown option 'source=HEAD'\" >&2\nexit 129", "does not support git check-attr --source"),
+            ("echo 'fatal: cannot read attributes' >&2\nexit 128", "fatal: cannot read attributes"),
+            ("exit 129", "git check-attr: Git exited with status 129"),
+            ("printf incomplete\nexit 0", "invalid Git attribute response"),
+        ]
+        for (body, reason) in cases {
+            let check = r#"case " $* " in *" check-attr "*)"#
+            let info = intercept(r, tmp.path(), "$check\n$body\n;; esac", ["doctor"])?
+            assert info.status is .Code { code: 1 } && !info.stdout.contains("Sharing:")
+            assert info.stdout.contains("Checkout: cannot inspect HEAD") && info.stdout.contains(reason)
+            assert !info.stdout.contains("New worktrees at HEAD use Git")
+        }
+    }
+}

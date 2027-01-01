@@ -39,17 +39,88 @@ priv fn doctor() -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
     }
     let fs = volume_type(repo.root)
     std.sys.Stdio.write_out("Worktree: ${repo.root}\nFilesystem: $fs\n")?
-    let same = std.sys.Fs.stat(repo.root)?.dev == std.sys.Fs.stat(repo.admin)?.dev
-    let sharing = if enabled("SAP_NO_CLONE") { "disabled (SAP_NO_CLONE=1)" }
-        else if fs != "apfs" { "APFS required for file sharing" }
-        else if !same { "worktree and Git directory are on different volumes" }
-        else { "use a new folder on this APFS volume; SAP_TRACE=1 shows checkout details" }
-    std.sys.Stdio.write_out("Sharing: $sharing\n")?
+    let problem: Option<str> = try {
+        if head_problem(repo)? is .Some(why) {
+            .Some("$why\nNew worktrees at HEAD use Git; --include requires Sap.")
+        } else { .None }
+    } catch {
+        Problem { why } => .Some("cannot inspect HEAD: $why"),
+        std.sys.IoError { path, kind } => .Some("cannot inspect HEAD: $path: ${kind.message()}"),
+    }
+    if problem is .Some(why) {
+        std.sys.Stdio.write_out("Checkout: $why\n")?
+    } else {
+        let same = std.sys.Fs.stat(repo.root)?.dev == std.sys.Fs.stat(repo.admin)?.dev
+        let sharing = if enabled("SAP_NO_CLONE") { "disabled (SAP_NO_CLONE=1)" }
+            else if fs != "apfs" { "APFS required for file sharing" }
+            else if !same { "worktree and Git directory are on different volumes" }
+            else { "use a new folder on this APFS volume; SAP_TRACE=1 shows checkout details" }
+        std.sys.Stdio.write_out("Sharing: $sharing\n")?
+    }
     // Prewarming is optional. Its problems don't affect ordinary checkouts.
     let prewarming = pool_status(repo, settings) catch {
         Problem { why } => "unavailable ($why)",
         std.sys.IoError { path, kind } => "unavailable ($path: ${kind.message()})",
     }
     std.sys.Stdio.write_out("Prewarming: $prewarming\n")?
-    0
+    if problem.is_some() { 1 } else { 0 }
+}
+
+// Pin both queries to the same commit even if HEAD moves. Staged and
+// unstaged edits don't affect the paths or attributes for a clean checkout.
+priv fn head_problem(repo: Repo) -> Option<str> needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let tree = capture(git(["ls-tree", "-r", "-z", "--full-tree", repo.commit.clone()]))?
+    let paths = std.bytes.Bytes.new()
+    let blobs = std.bytes.Bytes.new()
+    let start = 0u64
+    while start < tree.len() {
+        let end = tree.find_from("\0", start) ?? fail Problem { why: "truncated Git tree" }
+        let row: view str = tree[start..end]
+        start = end + 1
+        // ls-tree -rz: "<mode> blob <oid>\t<path>\0". Gitlinks use "commit".
+        let tab = row.find("\t") ?? fail Problem { why: "invalid Git tree entry" }
+        if row.starts_with("160000 ") { return .Some("submodule or unsupported file type") }
+        if tab != 12 + repo.commit.len() || !(row.starts_with("100644 blob ")
+            || row.starts_with("100755 blob ") || row.starts_with("120000 blob ")) {
+            fail Problem { why: "invalid Git tree entry" }
+        }
+        let path: view str = row[tab + 1..row.len()]
+        if !safe_path(path) { fail Problem { why: "invalid tracked path" } }
+        if path == ".gitattributes" || path.ends_with("/.gitattributes") {
+            blobs.push_str(row[12..tab])
+            blobs.push_byte('\n')
+        }
+        paths.push_str(path)
+        paths.push_byte(0)
+    }
+    // check-attr --source can silently ignore missing .gitattributes blobs.
+    if !blobs.is_empty() {
+        let count = blobs.len() / (repo.commit.len() + 1)
+        if feed(git(["cat-file", "--batch-check=%(objecttype)"]), blobs)? != std.text.repeat("blob\n", count) {
+            fail Problem { why: "missing or invalid .gitattributes blob" }
+        }
+    }
+    let attrs = head_attributes(repo, paths)?
+    let _ = conversions(attrs) catch {
+        Problem { why } if why == "checkout filter" => return .Some(why),
+        _ => ?,
+    }
+    .None
+}
+
+priv fn head_attributes(repo: Repo, paths: [u8]) -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cmd = git(["-C", repo.root.clone(), "check-attr", "--source=${repo.commit}", "--all", "-z", "--stdin"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    // Old Git can reject --source before reading a large input. Keep its
+    // diagnostic even if the write hit a broken pipe.
+    let sent = try child.write_all(paths)
+    let result = child.close()?
+    if result.status is .Code { code: 129 } && result.stderr.contains("source=") {
+        fail Problem { why: "this Git does not support git check-attr --source" }
+    }
+    let attrs = git_stdout(move result) catch {
+        Problem { why } => fail Problem { why: "git check-attr: $why" },
+    }
+    sent?
+    attrs
 }
