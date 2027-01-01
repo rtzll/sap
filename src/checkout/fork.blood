@@ -382,7 +382,7 @@ priv fn prepare_fork(repo: Repo, stage: Stage, contents: Contents, watcher: std.
 // Best-effort snapshot: another writer can still race the last check.
 // In particular, repeat discovery *after* waiting for the common lock.
 priv fn recheck_fork(repo: Repo, state: ForkState, contents: Contents)
-    -> Repo needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    -> (Repo, str) needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let root = fork_root(repo)?
     defer root.close_quiet()
     for file in state.files {
@@ -392,7 +392,7 @@ priv fn recheck_fork(repo: Repo, state: ForkState, contents: Contents)
     }
     let (listing, current) = all {
         fork_listing(repo, contents)?,
-        inspect(".")?,
+        inspect_source(.Head)?,
     }
     if listing != state.listing || fork_index(repo)? != state.index {
         fail Problem { why: "source index or file list changed during fork" }

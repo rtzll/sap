@@ -246,14 +246,21 @@ test "a reference hook installed after Git lists hooks keeps the original config
         "$REAL_GIT" config hook.audit.command "$AUDIT"
         "$REAL_GIT" config hook.audit.event reference-transaction
     else
-        cp "$AUDIT" .git/hooks/reference-transaction
+        cp "$AUDIT" "$HOOKS/reference-transaction"
     fi
     exit 0
 fi"#
-        for kind in ["named", "traditional"] {
+        for kind in ["named", "traditional", "absolute"] {
             let tmp = std.r#test.TempDir.with_prefix("sap-late-hook-")?
             defer tmp.close()?
             let r = seed(tmp.path())?
+            let hooks = if kind == "absolute" {
+                let path = tmp.join("custom hooks")?
+                std.sys.Fs.create_dir(path)?
+                let _ = r.git(["config", "core.hooksPath", path.clone()])?
+                move path
+            } else { "${r.dir}/.git/hooks" }
+            r.env.insert("HOOKS", move hooks)
             let _ = warm(r)?
             let log = tmp.join("observed")?
             let audit = tmp.join("audit")?

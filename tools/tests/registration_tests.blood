@@ -83,6 +83,55 @@ exec "$REAL_GIT" "$@""#)?
     }
 }
 
+test "checkout hooks becoming active while waiting for registration are rechecked under the lock" {
+    provide { std.sys.Host, std.os.Libc } {
+        let binary = std.sys.Fs.resolve("../git-sap")?
+        for action in ["new", "include", "fork"] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-late-checkout-hook-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            let hooks = tmp.join("hooks")?
+            std.sys.Fs.create_dir(hooks)?
+            let _ = r.git(["config", "core.hooksPath", hooks.clone()])?
+            let hook = "$hooks/post-checkout"
+            script(hook, "touch hook-ran")?
+            chmod(hook, 0o644)?
+            let args: Vec<str> = ["new", "-b", "trial", "../wt"]
+            if action == "include" {
+                std.sys.Fs.create_dir("${r.dir}/cache")?
+                args.append_move(["--include", "cache"])
+            }
+            if action == "fork" { args[0] = "fork" }
+            let lock = std.sys.Fs.open("${r.dir}/.git", .Read)?
+            defer std.sys.Fs.close_quiet(move lock)
+            std.sys.Fs.lock(lock, .Exclusive)?
+            let child = std.sys.spawn_io(r.command(binary, move args), std.sys.SpawnOptions.piped())?
+            {
+                errdefer child.abort()
+                await_trace(mut child, "waiting for worktree registration")?
+                if action == "fork" {
+                    let _ = r.git(["config", "hook.audit.command", "exit 1"])?
+                    let _ = r.git(["config", "hook.audit.event", "post-checkout"])?
+                } else {
+                    chmod(hook, 0o755)?
+                }
+                std.sys.Fs.lock(lock, .Unlock)?
+            }
+            let out = child.close()?
+            assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+            if action == "new" {
+                assert out.status is .Code { code: 0 } && out.stderr.contains("git worktree add")
+                assert std.sys.Fs.exists(tmp.join("wt/hook-ran")?)?
+            } else {
+                assert out.status is .Code { code: 1 }
+                assert out.stderr.contains(if action == "fork" { "hook.audit.event" } else { "post-checkout" })
+                assert !std.sys.Fs.exists(tmp.join("wt")?)?
+                assert r.git(["branch", "--list", "trial"])?.is_empty()
+            }
+        }
+    }
+}
+
 test "a synchronous reference hook can create an included worktree under the parent lock" {
     provide { std.sys.Host, std.os.Libc } {
         for value in ["0", "1"] {

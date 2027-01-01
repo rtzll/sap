@@ -6,7 +6,7 @@ Package {
     caps: [.Env, .Fs, .Process, .Stdio, .Scheduler]
     test_caps: [.Clock]
     ffi: Ffi {
-        symbols: ["flistxattr", "listxattr", "getattrlist", "getattrlistbulk"]
+        symbols: ["access", "flistxattr", "listxattr", "getattrlist", "getattrlistbulk"]
     }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

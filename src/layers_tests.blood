@@ -18,7 +18,7 @@ test "only SAP_TRACE=1 writes diagnostics and only to stderr" {
 
 test "scratch isolates the Git index and discard removes only the stage" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
-        let repo = Repo { root: "/r", admin: "/r/.git", common: "/r/.git", commit: "", hook: "" }
+        let repo = Repo { root: "/r", admin: "/r/.git", common: "/r/.git", commit: "", hooks: "" }
         std.sys.Fs.make_dir_all(repo.admin)?
         std.sys.write_text("/r/.git/index", "original")?
         std.sys.Env.Test.set("GIT_INDEX_FILE", "/r/.git/index")

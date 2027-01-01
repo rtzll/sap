@@ -202,6 +202,95 @@ test "a raw CRLF match still needs a Git refresh after enabling LF" {
     }
 }
 
+test "inactive post-checkout hooks allow sharing in the default and absolute hooks directories" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-inactive-hook-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let original = "${r.dir}/.git/hooks/post-checkout"
+        script(original, "exit 1")?
+        chmod(original, 0o644)?
+        let _ = r.native(["-d", "../default"])?
+        compare(r, tmp.join("default")?)?
+        chmod(original, 0o755)?
+        let hooks = tmp.join("custom hooks")?
+        let _ = r.git(["config", "core.hooksPath", hooks.clone()])?
+        let _ = r.native(["-d", "../missing"])?
+        std.sys.Fs.create_dir(hooks)?
+        let _ = r.native(["-d", "../empty"])?
+        let hook = "$hooks/post-checkout"
+        script(hook, "touch hook-ran")?
+        chmod(hook, 0o644)?
+        std.sys.Fs.create_dir("${r.dir}/cache")?
+        put("${r.dir}/cache/item", "built")?
+        let _ = r.native(["-b", "included", "--include", "cache"])?
+        assert text("${r.dir}-included/cache/item")? == "built"
+        assert !std.sys.Fs.exists("${r.dir}-included/hook-ran")?
+        assert r.trace(["sap", "fork", "-d", "../copy"])?.contains("APFS: forked")
+
+        chmod(hook, 0o755)?
+        assert refused_fork(r)?.contains("post-checkout")
+        assert refused_include(r)?.contains("post-checkout")
+        assert r.trace(["sap", "new", "-d", "../active"])?.contains("git worktree add")
+        assert std.sys.Fs.exists(tmp.join("active/hook-ran")?)?
+        std.sys.Fs.rename(hook, "$hooks/script")?
+        std.sys.Fs.symlink("script", hook)?
+        assert r.trace(["sap", "new", "-d", "../linked"])?.contains("git worktree add")
+        assert std.sys.Fs.exists(tmp.join("linked/hook-ran")?)?
+    }
+}
+
+test "a missing absolute hooks directory can be created by the checkout itself" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-checkout-hooks-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        script("${r.dir}/dir/post-checkout", "touch hook-ran")?
+        std.sys.Fs.create_dir("${r.dir}/dir/sub")?
+        put("${r.dir}/dir/sub/file", "tracked")?
+        std.sys.Fs.symlink("dir/sub", "${r.dir}/alias")?
+        r.commit()?
+        for (name, path) in [("direct", "dir"), ("indirect", "alias/../../dir")] {
+            let _ = r.git(["config", "core.hooksPath", "${tmp.path()}/$name/$path"])?
+            assert r.trace(["sap", "new", "-d", "../$name"])?.contains("git worktree add")
+            assert std.sys.Fs.exists(tmp.join("$name/hook-ran")?)?
+        }
+    }
+}
+
+test "relative hooks paths and named post-checkout hooks still require Git" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-hook-config-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["config", "core.hooksPath", ".hooks"])?
+        assert r.trace(["sap", "new", "-d", "../relative"])?.contains("core.hookspath")
+        let _ = r.git(["config", "core.hooksPath", "/dev/null"])?
+        let _ = r.native(["-d", "../off"])?
+        let _ = r.git(["config", "hook.audit.command", "touch named-ran; :"])?
+        let _ = r.git(["config", "hook.audit.event", "post-checkout"])?
+        assert r.trace(["sap", "new", "-d", "../named"])?.contains("hook.audit.event")
+        assert std.sys.Fs.exists(tmp.join("named/named-ran")?)?
+    }
+}
+
+test "a leftover config.worktree is harmless only while the extension is off" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-inactive-config-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let file = "${r.dir}/.git/config.worktree"
+        put(file, "[core]\n\tbare = false\n")?
+        let _ = r.native(["-d", "../unused"])?
+        let _ = r.git(["config", "extensions.worktreeConfig", "false"])?
+        let _ = r.native(["-d", "../disabled"])?
+        let _ = r.git(["config", "extensions.worktreeConfig", "true"])?
+        assert r.trace(["sap", "new", "-d", "../active"])?.contains("per-worktree config")
+        assert refused_fork(r)?.contains("per-worktree config")
+        assert text(file)? == "[core]\n\tbare = false\n"
+    }
+}
+
 test "hooks, filters and sparse checkout still delegate to Git with a revision" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-delegate-")?

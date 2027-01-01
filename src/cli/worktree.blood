@@ -5,7 +5,7 @@ namespace sap
 priv enum Discovery { Pending, Ready(Repo, Warming), Failed(str) }
 
 priv fn discover_shortcut(revision: Option<str>) -> Discovery
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, Darwin } {
     if enabled("SAP_NO_CLONE") { return .Pending }
     let start: Start = if revision is .Some(rev) { start_point(rev) ?? return .Pending } else { .Head }
     let (repo, warming) = source(start) catch {
@@ -276,15 +276,17 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
         // Another add may have won the path after preflight. Its .git
         // belongs to the winner, so our whole stage is still disposable.
         check_destination(req.path, true, !(req.contents is .Clean))?
-        let current = if snapshot is .Some(state) {
+        let (current, config) = if snapshot is .Some(state) {
             if std.sys.Fs.resolve(req.path.to_owned())? != dest {
                 fail Problem { why: "destination moved during fork" }
             }
             recheck_fork(repo, state, req.contents)?
         } else {
             if req.start is .InferBranch { check_inferred_branch(dest)? }
-            inspect(".", req.start)?
+            inspect_source(req.start)?
         }
+        let _ = check_source(current, config, dest)?
+        if current.hooks != repo.hooks { fail Problem { why: "hooks directory changed during preparation" } }
         if current.commit != repo.commit {
             let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
             fail Problem { why: "$rev moved during preparation" }

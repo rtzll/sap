@@ -9,7 +9,7 @@ priv fn refill_memory(watcher: std.sys.SignalWatcher)
     needs { StageFs, std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Signals.TestControl, std.sys.Clock, std.sys.Stdio }
     fails { Problem, std.sys.IoError, Cancelled } {
     maintain_with(TEST_POOL, TEST_REF, watcher, { =>
-        let repo = Repo { root: "/src", admin: "/repo", common: "/repo", commit: "a", hook: "" }
+        let repo = Repo { root: "/src", admin: "/repo", common: "/repo", commit: "a", hooks: "" }
         let watch: Option<Watch> = if small_text("$TEST_POOL/watch") is .Some(text) {
             .Some(Watch { ref: text.clone(), slots: 2 })
         } else { .None }

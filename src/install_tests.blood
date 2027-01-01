@@ -1,7 +1,7 @@
 namespace sap
 
 priv fn staged_files(count: u64) -> Stage needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let repo = Repo { root: "/src", admin: "/admin", common: "/admin", commit: "a", hook: "" }
+    let repo = Repo { root: "/src", admin: "/admin", common: "/admin", commit: "a", hooks: "" }
     let stage = stage_at(repo, "/stage")
     std.sys.Fs.make_dir_all(stage.tree)?
     std.sys.write_text(stage.index, "verified index")?

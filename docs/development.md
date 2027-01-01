@@ -81,7 +81,9 @@ Sap accepts the folder before or after `-b`, as Git does, and shares files with 
 
 For sharing, choose a **new folder on the same APFS volume**. For example, `git sap new -b feature/ui --from origin/main` starts at your local `origin/main` without fetching. Sap looks for matching files in the worktree you ran it from. It passes `origin/main` through to Git so your usual branch tracking settings apply.
 
-Sap rechecks the start point just before registration, including the default `HEAD`. With only a path, it also checks whether a branch named after the folder has appeared. If the branch exists, a name is ambiguous or the revision has moved, Sap hands the original request to `git worktree add`. Git also handles existing empty destinations, sparse checkouts, submodules, custom filters, post-checkout hooks and some Git settings. With [`--include`](#including-ignored-directories), Sap stops instead of falling back to Git.
+Sap rechecks the start point just before registration, including the default `HEAD`. With only a path, it also checks whether a branch named after the folder has appeared. If the branch exists, a name is ambiguous or the revision has moved, Sap hands the original request to `git worktree add`. Git also handles existing empty destinations, sparse checkouts, submodules, custom filters, active post-checkout hooks and some Git settings. With [`--include`](#including-ignored-directories), Sap stops instead of falling back to Git.
+
+Sap checks the default hooks directory or an absolute `core.hooksPath` before preparation and again before registration. Sharing still works if `post-checkout` is missing or is a regular file without execute permission. Git handles relative hook paths, symlink hooks, named post-checkout hooks and any hook the checkout itself could create. Sap ignores a leftover `config.worktree` file when `extensions.worktreeConfig` is off.
 
 To see how many files Sap cloned or why it used Git, run `SAP_TRACE=1 git sap new --detach ../scratch`.
 

@@ -72,7 +72,7 @@ priv fn check_new_branch(branch: str, forking: bool) needs { std.sys.Process } f
 // Inspect the source while Git checks the branch name. The same inspection
 // gives us both the sibling's parent path and the commit for preparation.
 priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Discovery)
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, Darwin } fails { Problem, std.sys.IoError } {
     if branch.is_empty() || branch.starts_with("-") {
         fail Problem { why: "-b needs a new branch name. Try git sap -h." }
     }

@@ -136,7 +136,7 @@ test "a slot disappearing or changing after observation cannot supply unchecked 
             assert record_matches("/private/ready", "tip 1")
         } else {
             assert available("/pool/slot-1", "tip")
-            let repo = Repo { root: "/src", admin: "/admin", common: "/admin", commit: "tip", hook: "" }
+            let repo = Repo { root: "/src", admin: "/admin", common: "/admin", commit: "tip", hooks: "" }
             let stage = stage_at(repo, "/private")
             let mask = std.sys.Fs.stat(stage.tree)?.mode & 0o777
             let info = std.sys.Fs.read_text("/private/ready")?

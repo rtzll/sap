@@ -130,7 +130,7 @@ test "include detects file edits and directory additions after copying" {
         let tmp = std.r#test.TempDir.with_prefix("sap-recheck-")?
         defer tmp.close()?
         let root = std.sys.Fs.resolve(tmp.path())?
-        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hook: "" }
+        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hooks: "" }
         let stage = stage_at(repo, "$root/stage")
         let device = std.sys.Fs.stat(root)?.dev
         std.sys.Fs.make_dir_all("$root/cache")?
@@ -180,7 +180,7 @@ test "a batched include checks both the private copy and the original files" {
         let tmp = std.r#test.TempDir.with_prefix("sap-include-leaf-")?
         defer tmp.close()?
         let root = std.sys.Fs.resolve(tmp.path())?
-        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hook: "" }
+        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hooks: "" }
         let stage = stage_at(repo, "$root/stage")
         let src = "$root/cache/out"
         let dst = "${stage.tree}/cache/out"
@@ -214,7 +214,7 @@ test "a directory clone rejects changes beneath its first level" {
         let tmp = std.r#test.TempDir.with_prefix("sap-include-deep-")?
         defer tmp.close()?
         let root = std.sys.Fs.resolve(tmp.path())?
-        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hook: "" }
+        let repo = Repo { root: root.clone(), admin: "", common: "", commit: "", hooks: "" }
         let stage = stage_at(repo, "$root/stage")
         let src = "$root/cache/build"
         let dst = "${stage.tree}/cache/build"
@@ -358,7 +358,16 @@ test "checkout settings require a recognized key and a single supported value" {
     }
     assert check_config("core.eol\nlf\0core.eol\nnative\0")? is .Available
     assert (try check_config("core.eol\ncrlf\0")).is_err()
-    assert (try check_config("core.hookspath\nfalse\0")).is_err()
+    assert check_config("core.hookspath\n/absolute path/hooks\0")? is .Available
+    for path in ["", "\n", "\nfalse", "\n.hooks", "\n~/hooks", "\n/hooks\nother"] {
+        assert (try check_config("core.hookspath$path\0")).is_err()
+    }
+    let ext = "extensions.worktreeconfig"
+    assert check_config("$ext\ntrue\0")? is .Available
+    assert check_config("$ext\nFALSE\0", true)? is .Available
+    for value in ["", "\ntrue", "\n1", "\nfalse\ntrue"] {
+        assert (try check_config("$ext$value\0$ext\nfalse\0", true)).is_err()
+    }
 }
 
 test "attribute paths outlive the NUL-delimited Git response" {

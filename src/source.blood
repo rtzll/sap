@@ -16,13 +16,15 @@ priv fn config_pair(pair: str) -> (view str, Option<view str>) from { pair } {
 priv fn compatible_setting(key: str, value: str) -> bool {
     match key {
         "core.eol" => value == "lf" || value == "native",
+        // A relative path can depend on the checkout.
+        "core.hookspath" => value.starts_with("/"),
         "core.autocrlf" | "core.sparsecheckout" | "worktree.guessremote" =>
             std.text.eq_ignore_ascii_case(value, "false"),
         _ => key.starts_with("hook.") && key.ends_with(".event") && value == "reference-transaction",
     }
 }
 
-priv fn check_config(text: str) -> Warming fails { Problem } {
+priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { Problem } {
     let ref_event = false
     let hook_enabled = true
     let hook: Warming = .Available
@@ -35,6 +37,11 @@ priv fn check_config(text: str) -> Warming fails { Problem } {
         let enabled = value is .Some(v) && std.text.eq_ignore_ascii_case(v, "true")
         match (key, value) {
             ("core.repositoryformatversion", _) => {},
+            // Git reads config.worktree only with the repository extension.
+            // A later override cannot prove the local extension is off.
+            ("extensions.worktreeconfig", _) if !worktree_file => {},
+            ("extensions.worktreeconfig", .Some(v)) if std.text.eq_ignore_ascii_case(v, "false") => {},
+            ("extensions.worktreeconfig", _) => fail Problem { why: "per-worktree config" },
             ("core.symlinks", _) => symlinks = enabled,
             ("hook.sap-prewarm.enabled", _) => hook_enabled = enabled,
             ("hook.sap-prewarm.command", .Some(cmd)) if !cmd.is_empty() => hook = .Configured(cmd.to_owned()),
@@ -48,22 +55,75 @@ priv fn check_config(text: str) -> Warming fails { Problem } {
     if ref_event { move hook } else { .Available }
 }
 
-priv fn source(start: Start = .Head) -> (Repo, Warming)
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_ATTR_SOURCE"] {
-        if std.sys.Env.var_bytes(name).is_some() { fail Problem { why: "$name is set" } }
+// Git looks up post-checkout after populating the destination. If the
+// first missing component could be the new directory, Git must decide.
+// Compare parent identities and allow for APFS case and Unicode aliases.
+priv fn check_missing_hook(path: str, dest: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let resolved = std.sys.Fs.resolve(path)?
+    let missing: view str = resolved
+    while std.path.parent_view(missing) is .Some(parent) {
+        if !std.sys.Fs.exists(parent)? { missing = parent; continue }
+        let name = std.path.file_name_view(missing) ?? break
+        let target = std.path.file_name_view(dest) ?? break
+        if std.text.is_ascii(name) && std.text.is_ascii(target) && !std.text.eq_ignore_ascii_case(name, target) {
+            return
+        }
+        let base = std.path.parent_view(dest) ?? break
+        if std.sys.Fs.stat(parent)?.file_id() != std.sys.Fs.stat(base)?.file_id() { return }
+        break
     }
-    let (repo, config) = all {
+    fail Problem { why: "checkout could create a post-checkout hook" }
+}
+
+// Match Git's access(X_OK), including ACLs. Only a missing hook or a
+// regular file denied execute permission is safe to skip.
+priv fn check_post_checkout(hooks: str, dest: str) needs { std.sys.Fs, Darwin } fails { Problem, std.sys.IoError } {
+    let path = "$hooks/post-checkout"
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            if !dest.is_empty() { check_missing_hook(path, dest)? }
+            return
+        },
+        std.sys.IoError { kind: .NotDir, .. } if hooks == "/dev/null" => return,
+        _ => ?,
+    }
+    if st.kind is .File {
+        provide { std.mem.Arena } {
+            let name = std.ffi.CStr.from_str(path) ?? fail Problem { why: "invalid post-checkout hook path" }
+            if (try Darwin.access(name, std.os.X_OK)) is .Err(std.os.Errno { code }) && code == std.os.EACCES {
+                return
+            }
+        }
+    }
+    fail Problem { why: "post-checkout hook" }
+}
+
+priv fn inspect_source(start: Start) -> (Repo, str)
+    needs { std.sys.Process, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    all {
         inspect(".", start)?,
         capture(git([
             "config", "--null", "--get-regexp",
-            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|worktree\\.guessremote)$",
+            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|worktree\\.guessremote)$",
         ]))?,
     }
-    if std.sys.Fs.exists(repo.hook)? || std.sys.Fs.exists("${repo.admin}/config.worktree")? {
-        fail Problem { why: "post-checkout hook or per-worktree config" }
+}
+
+priv fn check_source(repo: Repo, config: str, dest: str = "") -> Warming
+    needs { std.sys.Fs, Darwin } fails { Problem, std.sys.IoError } {
+    let warming = check_config(config, std.sys.Fs.exists("${repo.admin}/config.worktree")?)?
+    check_post_checkout(repo.hooks, dest)?
+    move warming
+}
+
+priv fn source(start: Start = .Head) -> (Repo, Warming)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, Darwin } fails { Problem, std.sys.IoError } {
+    // GIT_CONFIG redirects `git config` alone, hiding settings from this probe.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_ATTR_SOURCE", "GIT_CONFIG"] {
+        if std.sys.Env.var_bytes(name).is_some() { fail Problem { why: "$name is set" } }
     }
-    let warming = check_config(config)?
+    let (repo, config) = inspect_source(start)?
+    let warming = check_source(repo, config)?
     if enabled("SAP_NO_POOL") || enabled("SAP_NO_BULK") || enabled("SAP_NO_CLONE") { warming = .Disabled }
     (repo, warming)
 }

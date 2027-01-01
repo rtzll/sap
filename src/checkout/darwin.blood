@@ -3,6 +3,7 @@ namespace sap
 // Blood already binds fclonefileat and renamex_np in std.sys.FsSys.
 // A slice supplies the two middle arguments of (f)listxattr (pointer, size_t).
 priv shareable extern service Darwin {
+    fn access(path: std.ffi.CStr, mode: i32) -> i32 fails { std.os.Errno } = "access";
     fn attributes(fd: i32, mut names: [u8], options: i32) -> i64
         fails { std.os.Errno } = "flistxattr";
     fn path_attributes(@ptr path: [u8], mut names: [u8], options: i32) -> i64
