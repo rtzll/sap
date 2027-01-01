@@ -1,0 +1,93 @@
+namespace tools
+
+test "doctor reports leftover stages from both worktrees and counts only regular file bytes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-stages-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["worktree", "add", "--detach", "../linked"])?
+        let linked = r.at(tmp.join("linked")?)
+        let main = r.git(["rev-parse", "--absolute-git-dir"])?.trim()
+        let admin = linked.git(["rev-parse", "--absolute-git-dir"])?.trim()
+        // Outside Darwin's PID range, but representable as a positive pid_t.
+        let first = "$main/sap-stage-999999999-1"
+        let second = "$admin/sap-stage-999999999-2"
+        std.sys.Fs.make_dir_all("$first/tree/sub")?
+        put("$first/index", "abc")?
+        put("$first/tree/sub/file", "defgh")?
+        std.sys.Fs.symlink(r.dir, "$first/tree/outside")?
+        std.sys.Fs.create_dir(second)?
+        for dir in [r.dir.clone(), "${linked.dir}/dir"] {
+            let info = r.at(dir).git(["sap", "doctor"])?
+            assert info.contains("Leftover: $first (8 logical bytes)")
+            assert info.contains("Leftover: $second (0 logical bytes)")
+            assert info.contains("APFS may share") && info.contains("git worktree list")
+            assert info.contains("Sharing: use")
+        }
+        let blocked = execute(r.command("git", ["-c", "core.autocrlf=true", "sap", "doctor"]), true)?
+        assert blocked.status is .Code { code: 1 } && blocked.stdout.contains("core.autocrlf")
+        assert blocked.stdout.contains(first) && blocked.stdout.contains(second)
+        assert text("$first/tree/sub/file")? == "defgh" && text("$first/index")? == "abc"
+        assert std.sys.Fs.exists(second)?
+    }
+}
+
+test "doctor skips live stages, lookalikes and symlinked Git directories" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-live-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let admin = "${r.dir}/.git"
+        for suffix in ["${std.sys.Process.pid()}-1", "0-1", "2147483648-1", "+999999999-1",
+                       "999999999", "999999999-", "999999999-01", "999999999-1-more", "999999999-18446744073709551616"] {
+            std.sys.Fs.create_dir("$admin/sap-stage-$suffix")?
+        }
+        put("$admin/sap-stage-999999999-2", "file")?
+        std.sys.Fs.symlink(r.dir, "$admin/sap-stage-999999999-3")?
+        let outside = tmp.join("outside")?
+        std.sys.Fs.make_dir_all("$outside/id/sap-stage-999999999-4")?
+        std.sys.Fs.symlink(outside, "$admin/worktrees")?
+        assert !r.git(["sap", "doctor"])?.contains("Leftover:")
+        std.sys.Fs.remove("$admin/worktrees")?
+        std.sys.Fs.create_dir("$admin/worktrees")?
+        std.sys.Fs.symlink("$outside/id", "$admin/worktrees/id")?
+        assert !r.git(["sap", "doctor"])?.contains("Leftover:")
+    }
+}
+
+test "doctor reports the leftover without a partial size when a subdirectory is unreadable" {
+    provide { std.sys.Host, std.os.Libc } {
+        if std.os.current_euid() == .Some(0) { return }
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-size-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let stage = "${r.dir}/.git/sap-stage-999999999-1"
+        std.sys.Fs.make_dir_all("$stage/tree")?
+        put("$stage/index", "abc")?
+        let tree = std.os.open("$stage/tree", std.os.o_directory(), 0)?
+        defer std.os.close_quiet(move tree)
+        std.os.fchmod(tree.borrow().raw_fd(), 0)?
+        defer std.os.fchmod(tree.borrow().raw_fd(), 0o700)?
+        let info = r.git(["sap", "doctor"])?
+        assert info.contains("sap-stage-999999999-1 (size unavailable)") && info.contains("Sharing: use")
+    }
+}
+
+test "doctor leaves a failed installation and its private index intact" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-doctor-install-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = after_registration(r, tmp.path(), OCCUPY_INDEX)?
+        let admin = r.git(["rev-parse", "--absolute-git-dir"])?.trim()
+        let stages = matching(admin, "sap-stage-")?
+        assert stages.len() == 1
+        let stage = stages[0]
+        let index = std.sys.Fs.read("$stage/index")?
+        let info = r.git(["sap", "doctor"])?
+        assert info.contains("Leftover: $stage (") && info.contains("logical bytes")
+        assert info.contains("only copy")
+        assert std.sys.Fs.read("$stage/index")? == index && text("$stage/tree/file")? == "one\n"
+        assert text("$admin/worktrees/wt/index.lock")? == "busy\n"
+    }
+}

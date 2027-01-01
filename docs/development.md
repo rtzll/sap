@@ -170,7 +170,9 @@ Git can create a branch before it rejects an occupied destination. For `new -b <
 
 Wait for `git sap new` or `git sap fork` to finish before starting an agent. Installation takes several renames. A crash or `SIGKILL` can leave a partial worktree or a `sap-stage-*` directory inside the source Git directory.
 
-Before registration, Sap can discard its staging directory and let Git take over. After registration, Sap never retries the add or deletes a partial checkout. If installation fails, run `git worktree list` and inspect the destination and staging paths Sap prints before retrying.
+Run `git sap doctor` from any worktree. It lists `sap-stage-<pid>-<nonce>` directories in the common Git directory and under `worktrees/<id>` when macOS confirms the process is gone. A reused PID can hide a leftover. Where possible, doctor sums the logical bytes of regular files without following symlinks. APFS can share blocks, so this total doesn't tell you how much disk space you could recover.
+
+Before registration, Sap can discard its staging directory and let Git take over. After registration, Sap never retries the add or deletes a partial checkout. Wait for other checkouts to finish, run `git worktree list` and inspect the destination and each reported stage before retrying. Save any files and index you need: a stage may hold the only copy of unfinished work. Neither `doctor` nor `cool` removes these leftovers.
 
 ## Profile a checkout
 

@@ -1,0 +1,76 @@
+namespace sap
+
+// Match scratch() exactly. A reused PID or a permission error can hide a
+// leftover, but only ESRCH tells us the process is gone.
+priv fn abandoned_stage(name: str) -> bool needs { std.sys.Process } {
+    let suffix = name.strip_prefix("sap-stage-") ?? return false
+    let parts = suffix.split_once("-") ?? return false
+    let pid = std.num.parse_u64(parts.before) ?? return false
+    let nonce = std.num.parse_u64(parts.after) ?? return false
+    if pid == 0 || pid > std.i32.MAX.to_u64() || suffix != "$pid-$nonce" { return false }
+    std.sys.Process.kill(pid, 0) catch {
+        std.os.Errno { code } => return code == std.os.ESRCH,
+    }
+    false
+}
+
+// Open every component without following links, including worktrees/<id>.
+priv fn admin_entries(path: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } {
+    let .Ok(dir) = try open_dir(path) else { return [] }
+    defer dir.close_quiet()
+    dir.list_dir() ?? []
+}
+
+// Sum regular file lengths from metadata. Never follow links or cross a
+// mount, and omit the total if any directory could not be measured.
+priv fn stage_bytes(path: str, device: u64) -> Option<u64> needs { std.os.Libc, Darwin } {
+    let pending: Vec<str> = [path.clone()]
+    let buf = std.bytes.Bytes.zeroed(16384)
+    let total = 0u64
+    while (try pending.pop()) is .Ok(next) {
+        let .Ok(dir) = try open_dir(next) else { return .None }
+        defer dir.close_quiet()
+        let raw = dir.borrow().fstat() ?? return .None
+        if std.sys.stat_meta(raw).dev != device { return .None }
+        for entry in bulk_entries(dir, mut buf) ?? return .None {
+            if entry.meta.kind is .Dir {
+                pending.push("$next/${entry.name}")
+            } else if entry.meta.kind is .File {
+                if entry.meta.len > std.u64.MAX - total { return .None }
+                total += entry.meta.len
+            }
+        }
+    }
+    .Some(total)
+}
+
+// Check all source worktrees even when the current checkout is unsupported.
+priv fn report_leftover_stages() needs { Checkout } fails { std.sys.IoError } {
+    let raw = capture(git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? ""
+    let .Ok(common) = try one_line(raw) else { return }
+    if !common.starts_with("/") { return }
+    let .Ok(root) = try std.sys.Fs.lstat(common) else { return }
+    let admins: Vec<str> = [common.clone()]
+    for entry in admin_entries("$common/worktrees") {
+        if entry.kind is .Dir { admins.push("$common/worktrees/${entry.name}") }
+    }
+    let paths: Vec<str> = []
+    for admin in admins {
+        for entry in admin_entries(admin) {
+            if entry.kind is .Dir && abandoned_stage(entry.name) {
+                // A checkout can remove its stage and exit during the scan.
+                let path = "$admin/${entry.name}"
+                let st = std.sys.Fs.lstat(path) ?? continue
+                if st.kind is .Dir { paths.push(move path) }
+            }
+        }
+    }
+    if paths.is_empty() { return }
+    paths.sort()
+    for path in paths {
+        let size = if stage_bytes(path, root.dev) is .Some(n) { "$n logical bytes" } else { "size unavailable" }
+        std.sys.Stdio.write_out("Leftover: $path ($size)\n")?
+    }
+    std.sys.Stdio.write_out("APFS may share blocks. A stage may hold the only copy of your changes.\n")?
+    std.sys.Stdio.write_out("Run git worktree list and inspect each stage and destination before retrying.\n")?
+}

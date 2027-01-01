@@ -29,6 +29,7 @@ priv fn pool_status(repo: Repo, settings: Warming) -> str needs { Checkout } fai
 priv fn doctor() -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
     let git_version = one_line(capture(git(["--version"]))?)?
     std.sys.Stdio.write_out("git-sap $VERSION\n$git_version\n")?
+    report_leftover_stages()?
     let (repo, settings) = source() catch {
         Problem { why } => {
             std.sys.Stdio.write_out("Filesystem: ${volume_type(".")}\nCheckout: $why\n")?
