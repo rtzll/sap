@@ -199,6 +199,41 @@ test "a failed shortcut inspection expands the path and respects include" {
     }
 }
 
+test "a bare repository directs shortcuts to a linked worktree and delegates explicit paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-bare-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["clone", "--bare", ".", "../project.git"])?
+        let bare = r.at(tmp.join("project.git")?)
+        let _ = bare.git(["worktree", "add", "../main", "main"])?
+        let out = execute(bare.command("git", ["sap", "new", "-b", "topic"]), true)?
+        assert out.status is .Code { code: 1 } && out.stdout.is_empty()
+        assert out.stderr.contains("bare repository") && out.stderr.contains("run git sap from a linked worktree")
+        assert out.stderr.contains("git worktree list")
+        assert bare.git(["branch", "--list", "topic"])?.is_empty()
+
+        let log = bare.trace(["sap", "new", "-b", "topic", "../topic", "main"])?
+        assert log.contains("git worktree add")
+        assert r.at(tmp.join("topic")?).rev()? == bare.rev("main")?
+        let _ = r.at(tmp.join("main")?).native(["-b", "linked"])?
+        assert text(tmp.join("main-linked/file")?)? == "one\n"
+    }
+}
+
+test "a shortcut keeps Git's error when the directory is not a bare repository" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-no-root-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        for dir in [tmp.path().clone(), "${r.dir}/.git"] {
+            let here = r.at(dir)
+            let why = here.reject(["rev-parse", "--show-toplevel"])?.trim()
+            assert here.reject(["sap", "new", "-b", "topic"])?.trim() == "sap: $why"
+        }
+    }
+}
+
 test "explicit revisions claim only a spare matching the requested commit" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-rev-spare-")?

@@ -69,6 +69,20 @@ priv fn check_new_branch(branch: str, forking: bool) needs { std.sys.Process } f
     }
 }
 
+priv fn shortcut_root() -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let root = capture(git(["rev-parse", "--show-toplevel"])) catch {
+        Problem { why } => {
+            // Git reports the same error inside a regular checkout's .git directory.
+            if (capture(git(["rev-parse", "--is-bare-repository"])) ?? "") == "true\n" {
+                fail Problem { why: "bare repository: run git sap from a linked worktree. Use git worktree list to find one." }
+            }
+            fail Problem { why }
+        },
+        _ => ?,
+    }
+    one_line(root)?
+}
+
 // Inspect the source while Git checks the branch name. The same inspection
 // gives us both the sibling's parent path and the commit for preparation.
 priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Discovery)
@@ -85,7 +99,7 @@ priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Dis
     // Even when Git must do the checkout, pass it the expanded path.
     let path = match found {
         .Ready(repo, _) => sibling(repo.root, branch),
-        _ => sibling(one_line(capture(git(["rev-parse", "--show-toplevel"]))?)?, branch),
+        _ => sibling(shortcut_root()?, branch),
     }
     (path, found)
 }
