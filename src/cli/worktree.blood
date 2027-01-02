@@ -1,13 +1,12 @@
 namespace sap
 
-// Preserve a failed inspection until after the shortcut's path checks. A
+// Preserve a failed inspection until after the checkout's path checks. A
 // transient error must still delegate to Git, or stop when using --include.
 priv enum Discovery { Pending, Ready(Repo, Warming), Failed(str) }
 
-priv fn discover_shortcut(revision: Option<str>) -> Discovery
+priv fn discover(start: Start) -> Discovery
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, Darwin } {
     if enabled("SAP_NO_CLONE") { return .Pending }
-    let start: Start = if revision is .Some(rev) { start_point(rev) ?? return .Pending } else { .Head }
     let (repo, warming) = source(start) catch {
         Problem { why } => return .Failed(why),
         std.sys.IoError { path, kind } => return .Failed("$path: ${kind.message()}"),
@@ -287,7 +286,7 @@ priv fn revalidate(req: Request, mut repo: Repo, stage: Stage, dest: str, dirs: 
         let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
         fail Problem { why: "$rev moved during preparation" }
     }
-    if req.saved_includes && saved_includes()? != dirs {
+    if req.saved_includes && saved_includes(include_query())? != dirs {
         fail Problem { why: "local sap.include changed during preparation" }
     }
     if !dirs.is_empty() { check_include_ignored(current, stage, dirs)? }

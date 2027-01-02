@@ -98,7 +98,10 @@ priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Dis
     }
     let found = scope {
         let check = fork { check_new_branch(branch, forking)? }
-        let info = discover_shortcut(revision)
+        let info = match revision {
+            .Some(rev) => if start_point(rev) is .Some(start) { discover(start) } else { Discovery.Pending },
+            .None => discover(.Head),
+        }
         std.tasks.Task.join(move check)?
         info
     }
@@ -261,14 +264,21 @@ priv fn predict(args: Vec<str>, form: AddForm, print_path: bool, contents: Conte
 
 // Only direct entries in the shared repository config can opt into copying
 // ignored files. Never pick up defaults from another file or `git -c`.
-priv fn saved_includes() -> Vec<str> needs { std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError } {
+priv fn include_query() -> std.sys.Command needs { std.sys.Env } {
     // --show-scope works outside repositories too, preserving Git's own
     // worktree diagnostics there. GIT_CONFIG redirects only `git config`.
     let cmd = git(["config", "--show-scope", "--no-includes", "--null", "--get-all", "sap.include"])
     if std.sys.Env.var_bytes("GIT_CONFIG").is_some() {
         cmd.env = .Some(["$key=$value" for (key, value) in std.sys.Env.vars() if key != "GIT_CONFIG"])
     }
-    let result = output(cmd)?
+    move cmd
+}
+
+priv fn saved_includes(cmd: std.sys.Command) -> Vec<str> needs { std.sys.Process } fails { Problem } {
+    let result = output(cmd) catch {
+        std.sys.IoError { path, kind } => fail Problem { why: "$path: ${kind.message()}" },
+        _ => ?,
+    }
     if result.status is .Code { code: 1 } && result.stdout.is_empty() { return [] }
     if !(result.status is .Code { code: 0 }) {
         fail Problem { why: "cannot read local sap.include: ${decode_lossy(move result.stderr).trim()}" }
@@ -443,22 +453,34 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         return 0
     }
     let timings = timer(enabled("SAP_PROFILE"))
+    let defaults = dirs.is_empty() && !form.no_include
     if forking && args.len() >= 4 && args[0] == "-b" && args[2] == "-b" {
-        let defaults = dirs.is_empty() && !form.no_include
-        if defaults { dirs = saved_includes()? }
+        if defaults { dirs = saved_includes(include_query())? }
         return batch_fork(args, dirs, defaults && !dirs.is_empty(), contents, print_path, timings)?
     }
-    let found: Discovery = .Pending
     let inferred = args[0] == "-b" && args.len() == 2
-    if inferred {
-        let (path, info) = shortcut(args[1], start, forking)?
-        found = move info
-        operand(mut form, args.len())
-        args.push(move path)
-        if move start is .Some(rev) { operand(mut form, args.len()); args.push(move rev) }
+    // Defaults need a separate --no-includes query. Start it alongside
+    // discovery, but keep branch and sibling errors ahead of config errors.
+    let query: Option<std.sys.Command> = if defaults { .Some(include_query()) } else { .None }
+    let found = scope {
+        let saved = fork {
+            let empty: Vec<str> = []
+            if query is .Some(cmd) { saved_includes(cmd)? } else { empty }
+        }
+        let info = if inferred {
+            errdefer std.tasks.Task.cancel(move saved)
+            let (path, discovery) = shortcut(args[1], start, forking)?
+            operand(mut form, args.len())
+            args.push(move path)
+            if move start is .Some(rev) { operand(mut form, args.len()); args.push(move rev) }
+            move discovery
+        } else if defaults && predict(args, form, print_path, contents) is .Some(r) {
+            discover(r.start)
+        } else { Discovery.Pending }
+        let paths = std.tasks.Task.join(move saved)?
+        if defaults { dirs = move paths }
+        move info
     }
-    let defaults = dirs.is_empty() && !form.no_include
-    if defaults { dirs = saved_includes()? }
     let req = predict(args, form, print_path, contents)
     if req is .Some(r) && defaults && !dirs.is_empty() {
         req = .Some(Request { saved_includes: true, ..r })

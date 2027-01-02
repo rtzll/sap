@@ -21,6 +21,50 @@ test "checkout help bypasses saved directories only when parsed as an option" {
     }
 }
 
+test "discovery preserves branch errors and never delegates past invalid saved includes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-discovery-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["config", "--local", "sap.include", "../invalid"])?
+        let refs = r.git(["show-ref"])?
+        for width in ["1", "4"] {
+            r.env.insert("BLOOD_THREADS", width.clone())
+            assert r.reject(["sap", "new", "-b", "main"])?.contains("branch 'main' already exists")
+            assert r.reject(["sap", "new", "-b", "trial"])?.contains("local sap.include")
+            assert r.reject(["sap", "add", "-b", "trial", "../wt", "missing"])?.contains("local sap.include")
+        }
+        let redirected = r.clone()
+        redirected.env.insert("GIT_CONFIG", "/dev/null")
+        assert redirected.reject(["sap", "new", "-b", "trial", "../wt"])?.contains("local sap.include")
+        std.sys.Fs.create_dir("${r.dir}/cache")?
+        let _ = r.git(["config", "--local", "sap.include", "cache"])?
+        let _ = r.git(["config", "core.autocrlf", "true"])?
+        let log = r.reject(["sap", "new", "-b", "trial", "../wt"])?
+        assert log.contains("local sap.include") && log.contains("autocrlf")
+        assert r.git(["show-ref"])? == refs
+        assert !std.sys.Fs.exists(tmp.join("wt")?)? && !std.sys.Fs.exists("${r.dir}-trial")?
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
+test "explicit paths reuse discovery and still inspect the source before registration" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-reuse-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let log = tmp.join("inspections")?
+        r.env.insert("INSPECTIONS", log.clone())
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" -C . rev-parse "*) echo inspect >>"$INSPECTIONS" ;;
+    *" read-tree "*) echo prepare >>"$INSPECTIONS" ;;
+    *" worktree add "*) echo register >>"$INSPECTIONS" ;;
+esac"#, ["new", "-b", "trial", "../wt"])?
+        assert out.status is .Code { code: 0 } && out.stderr.contains("sap: APFS:")
+        assert text(log)? == "inspect\nprepare\ninspect\nregister\n"
+    }
+}
+
 test "saved includes use only direct local entries and explicit paths replace them" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-saved-")?
