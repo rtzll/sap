@@ -74,6 +74,17 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
     (try inventory(data, width)).is_err() && clean_index(move data, hex).is_none()
 }
 
+test "index reuse leaves possible protected aliases to Git" {
+    // Git ignores U+200C between the g and i when core.protectHFS is on.
+    let alias: [u8; 7] = ['.', 'g', 0xe2, 0x80, 0x8c, 'i', 't']
+    assert !reusable_path(std.bytes.to_str(alias)?)
+    for path in ["git~1", "dir/GIT~1/x", ".git.", ".git /config", "a/.git:stream", "a\\.git",
+                 "folder/.GitModules", "dir/.gλit", "λ.git/config"] {
+        assert !reusable_path(path)
+    }
+    assert reusable_path(".github/workflows/test.yml") && reusable_path("λ/file.txt")
+}
+
 test "index trees match git write-tree across directory sort boundaries" {
     for (oid, tree) in [
         ("c1b0730e0133447badcfd47fd144e254807b06e1", "ddf9060c7d58b61c4553a154b3d7816f5ec6e88a"),

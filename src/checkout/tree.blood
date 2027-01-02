@@ -69,6 +69,18 @@ priv fn clean_index(move raw: Vec<u8>, tree: str) -> Option<(std.bytes.Bytes, Ve
     .Some((move index, move entries))
 }
 
+// A matching tree can predate stricter core.protectNTFS or core.protectHFS
+// settings. Let read-tree check possible short names, alternate separators,
+// streams, trailing dots/spaces and Unicode aliases of protected dotfiles.
+priv fn reusable_path(path: str) -> bool {
+    if path.contains("~") || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split_views("/") {
+        if part.ends_with(".") || part.ends_with(" ") || std.text.eq_ignore_ascii_case(part, ".gitmodules")
+            || (part.contains(".") && !std.text.is_ascii(part)) { return false }
+    }
+    true
+}
+
 priv fn verified_inventory(raw: [u8], tree: str, mut trees: Vec<str>) -> Option<(Vec<Entry>, u64)> {
     if tree.len() != 40 && tree.len() != 64 { return .None }
     let width = tree.len() / 2
@@ -83,6 +95,7 @@ priv fn verified_inventory(raw: [u8], tree: str, mut trees: Vec<str>) -> Option<
     let stop = 12u64
     for i in 0..entries.len() {
         let e = entries[i]
+        if !reusable_path(e.path) { return .None }
         if i > 0 && !(std.bytes.cmp(entries[i - 1].path, e.path) is .Less) { return .None }
         let nul = e.offset + 42 + width + e.path.len()
         stop = e.offset + ((nul - e.offset) / 8 + 1) * 8

@@ -261,6 +261,7 @@ priv fn source(start: Start = .Head, probe_tree: bool = false) -> (Repo, Warming
     }
     let probe = probe_tree && !(start is .Revision(_)) && !enabled("SAP_NO_INDEX_REUSE")
         && std.sys.Env.var_bytes("GIT_REPLACE_REF_BASE").is_none()
+        && std.sys.Env.var_bytes("GIT_INDEX_VERSION").is_none()
     let ((repo, config), system) = all {
         inspect_source(start, if probe { "HEAD" } else { "" })?,
         system_attributes(probe),

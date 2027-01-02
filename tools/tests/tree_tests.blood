@@ -1,5 +1,46 @@
 namespace tools
 
+test "GIT_INDEX_VERSION takes precedence over a matching v2 inventory" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-index-version-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let before = digest("${r.dir}/.git/index")?
+        r.env.insert("GIT_INDEX_VERSION", "4")
+        let log = r.trace(["sap", "new", "-d", "../wt"])?
+        assert !log.contains("verified source index")
+        let target = r.at(tmp.join("wt")?)
+        let admin = target.git(["rev-parse", "--absolute-git-dir"])?.trim()
+        let data = std.sys.Fs.read("$admin/index")?
+        assert std.bytes.load_u32_be(data, 4) == 4
+        assert digest("${r.dir}/.git/index")? == before
+        compare(r, tmp.join("wt")?)?
+    }
+}
+
+test "a matching source index cannot bypass newly enabled Git path protection" {
+    provide { std.sys.Host, std.os.Libc } {
+        for name in ["git~1", ".git."] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-protected-index-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            let _ = r.git(["config", "core.protectNTFS", "false"])?
+            let _ = r.git(["rm", "-q", "link"])?
+            put("${r.dir}/dir/$name", "ordinary file")?
+            r.commit()?
+            let before = digest("${r.dir}/.git/index")?
+            let _ = r.git(["config", "core.protectNTFS", "true"])?
+            let git = execute(r.command("git", ["worktree", "add", "-d", "../reference"]), true)?
+            let sap = execute(r.command("git", ["sap", "new", "-d", "../wt"]), true)?
+            assert git.status == sap.status && git.stderr.contains("invalid path") && sap.stderr.contains("invalid path")
+            assert !sap.stderr.contains("verified source index")
+            assert digest("${r.dir}/.git/index")? == before
+            assert !std.sys.Fs.exists(tmp.join("wt")?)?
+            assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+        }
+    }
+}
+
 test "checkout attributes outside a verified inventory still control the working bytes" {
     provide { std.sys.Host, std.os.Libc } {
         for location in ["none", "xdg", "home", "configured", "info", "nested", "unsupported", "apple",
