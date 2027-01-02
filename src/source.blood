@@ -3,12 +3,60 @@ namespace sap
 // A configured hook still needs a matching private watch record.
 priv enum Warming { Disabled, Available, Configured(str) }
 
-// Git can return a bare key or a multiline value. Neither can enable a
-// hook or satisfy a setting that requires a single value.
+// Git can return a bare key, which has no value, or a multiline value.
+// Keep them apart: Git reads only the bare key as true.
 priv fn config_pair(pair: str) -> (view str, Option<view str>) from { pair } {
     let end = pair.find("\n") ?? return (pair, .None)
-    if pair[end + 1..pair.len()].contains("\n") { return (pair[..end], .None) }
     (pair[..end], .Some(pair[end + 1..pair.len()]))
+}
+
+// Git also accepts a signed int with base autodetection and a k/m/g
+// multiplier. Reject overflow before treating a nonzero value as true.
+priv fn numeric_bool(text: view str) -> Option<bool> {
+    let i = 0u64
+    let end = text.len()
+    while i < end && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    if i == end { return .None }
+    let negative = text.byte(i) == '-'
+    if negative || text.byte(i) == '+' { i += 1 }
+    let limit = if negative { 2147483648u64 } else { 2147483647u64 }
+    match text.byte(end - 1) {
+        'k' | 'K' => { limit /= 1024; end -= 1 },
+        'm' | 'M' => { limit /= 1048576; end -= 1 },
+        'g' | 'G' => { limit /= 1073741824; end -= 1 },
+        _ => {},
+    }
+    let base = 10u64
+    if i < end && text.byte(i) == '0' {
+        if i + 1 < end && (text.byte(i + 1) == 'x' || text.byte(i + 1) == 'X') {
+            base = 16
+            i += 2
+        } else { base = 8 }
+    }
+    if i >= end { return .None }
+    let n = 0u64
+    while i < end {
+        let b = text.byte(i)
+        let digit = if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { hex_nibble(b)? }
+        if digit.to_u64() >= base { return .None }
+        n = n * base + digit.to_u64()
+        if n > limit { return .None }
+        i += 1
+    }
+    .Some(n != 0)
+}
+
+// A bare key means true. Keep multiline values invalid even when they
+// start with whitespace followed by a number.
+priv fn git_bool(value: Option<view str>) -> Option<bool> {
+    let .Some(text) = value else { return .Some(true) }
+    for word in ["true", "yes", "on", "1"] {
+        if std.text.eq_ignore_ascii_case(text, word) { return .Some(true) }
+    }
+    for word in ["false", "no", "off", "0", ""] {
+        if std.text.eq_ignore_ascii_case(text, word) { return .Some(false) }
+    }
+    numeric_bool(text)
 }
 
 // Git runs reference-transaction hooks during registration. Other hook
@@ -18,8 +66,6 @@ priv fn compatible_setting(key: str, value: str) -> bool {
         "core.eol" => value == "lf" || value == "native",
         // A relative path can depend on the checkout.
         "core.hookspath" => value.starts_with("/"),
-        "core.autocrlf" | "core.sparsecheckout" | "worktree.guessremote" =>
-            std.text.eq_ignore_ascii_case(value, "false"),
         _ => key.starts_with("hook.") && key.ends_with(".event") && value == "reference-transaction",
     }
 }
@@ -29,28 +75,52 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
     let hook_enabled = true
     let hook: Warming = .Available
     let symlinks = true
+    // An override seen here can disappear on another branch or in a linked
+    // Git directory. With conditional includes, keep the stricter check on
+    // every value. An include alone (e.g. user identity) needn't stop sharing.
+    let conditional = false
+    let saw_unsupported = false
+    let autocrlf = false
+    let sparse = false
+    let guess = false
+    let eol = true
     let start = 0u64
     while start < text.len() {
         let end = text.find_from("\0", start) ?? fail Problem { why: "truncated Git configuration" }
         let (key, value) = config_pair(text[start..end])
         start = end + 1
-        let enabled = value is .Some(v) && std.text.eq_ignore_ascii_case(v, "true")
+        let boolean = git_bool(value)
+        let enabled = boolean ?? false
+        // Anything but a definite "false" needs Git.
+        let unsupported = !(boolean is .Some(false))
         match (key, value) {
             ("core.repositoryformatversion", _) => {},
+            (_, _) if key.starts_with("includeif.") && key.ends_with(".path") => conditional = true,
             // Git reads config.worktree only with the repository extension.
             // A later override cannot prove the local extension is off.
             ("extensions.worktreeconfig", _) if !worktree_file => {},
-            ("extensions.worktreeconfig", .Some(v)) if std.text.eq_ignore_ascii_case(v, "false") => {},
+            ("extensions.worktreeconfig", _) if !unsupported => {},
             ("extensions.worktreeconfig", _) => fail Problem { why: "per-worktree config" },
+            ("core.autocrlf", _) => autocrlf = unsupported,
+            ("core.sparsecheckout", _) => sparse = unsupported,
+            ("worktree.guessremote", _) => guess = unsupported,
+            ("core.eol", _) => eol = value is .Some(v) && compatible_setting(key, v),
             ("core.symlinks", _) => symlinks = enabled,
             ("hook.sap-prewarm.enabled", _) => hook_enabled = enabled,
-            ("hook.sap-prewarm.command", .Some(cmd)) if !cmd.is_empty() => hook = .Configured(cmd.to_owned()),
+            ("hook.sap-prewarm.command", .Some(cmd)) if !cmd.is_empty() && !cmd.contains("\n") =>
+                hook = .Configured(cmd.to_owned()),
             ("hook.sap-prewarm.command", _) => hook = .Available,
             ("hook.sap-prewarm.event", .Some("reference-transaction")) => ref_event = true,
-            (_, .Some(v)) if compatible_setting(key, v) => {},
+            (_, .Some(v)) if !v.contains("\n") && compatible_setting(key, v) => {},
             _ => fail Problem { why: "Git configuration: $key" },
         }
+        if autocrlf || sparse || guess || !eol { saw_unsupported = true }
     }
+    if autocrlf { fail Problem { why: "Git configuration: core.autocrlf" } }
+    if sparse { fail Problem { why: "Git configuration: core.sparsecheckout" } }
+    if guess { fail Problem { why: "Git configuration: worktree.guessremote" } }
+    if !eol { fail Problem { why: "Git configuration: core.eol" } }
+    if conditional && saw_unsupported { fail Problem { why: "conditional Git configuration override" } }
     if !symlinks || !hook_enabled { return .Disabled }
     if ref_event { move hook } else { .Available }
 }
@@ -104,7 +174,7 @@ priv fn inspect_source(start: Start) -> (Repo, str)
         inspect(".", start)?,
         capture(git([
             "config", "--null", "--get-regexp",
-            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|worktree\\.guessremote)$",
+            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",
         ]))?,
     }
 }
