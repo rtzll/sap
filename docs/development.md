@@ -29,6 +29,14 @@ For `just install`, the default prefix is `~/.local`. In Zsh, add `fpath=("$HOME
 
 Doctor checks the paths and attributes at `HEAD` without changing the index or running a checkout. If a submodule, checkout filter or Git setting sends `git sap new` to Git, doctor reports the reason and exits with status 1. It also exits with status 1 if it cannot inspect the repository, including when Git lacks `git check-attr --source`. That option is needed only for the diagnostic.
 
+### Disk usage
+
+`git sap stats` reads `git worktree list --porcelain -z`. It skips bare entries and reports missing registrations separately. It checks each root against the common Git directory and walks real directories without following symlinks or crossing mount points. Nested worktrees count once. The scan includes ignored and untracked regular files, excludes `.git` entries and the common Git directory, and counts hard links once by device and inode. It reads metadata only. For consistent measurements, pause edits and builds during the scan.
+
+The APFS query requests `ATTR_FILE_DATALENGTH`, `ATTR_FILE_ALLOCSIZE`, `ATTR_FILE_DATAALLOCSIZE` and `ATTR_CMNEXT_PRIVATESIZE` in batches. File lengths may be smaller than allocation due to block rounding, or larger for sparse files. Sap compares private bytes with data fork allocation. Resource forks, compressed files and inconsistent private sizes appear under `Sharing unknown`. The remaining allocation after subtracting unknown and private bytes counts shared references across files, including sharing with external clones and snapshots. APFS doesn't expose a count of distinct shared blocks here. The [checkout benchmarks](benchmark.md#disk-space) also count worktree administration files, which `stats` excludes.
+
+With `--separate-git-dir` or a submodule, run `stats` from the main worktree so Sap can identify it. An unreadable directory, an unsupported path or a worktree replaced with an unrelated directory stops the scan without printing partial totals.
+
 ## Design principle
 
 **Maximize performance while preserving the Git semantics users depend on.** Git is the reference for correctness. Sap gets to choose the fastest safe implementation.
@@ -289,7 +297,7 @@ The optional [Tear tests](../cli.tear.ts) create a disposable repository per tri
 
 - `sap-worktrees` makes `feature/auth` and `feature-auth` compete for one folder. It mixes `new`, `add`, edits, restores, removals and reopens.
 - `sap-branches` uses `--include` with three start points: the default `HEAD`, `--from origin/main` and an explicit path at `HEAD~1`. It moves the remote-tracking ref and edits ignored files in either worktree. Reopening must preserve the branch tip and upstream while `--include` copies the current source files. A missing directory must leave no branch, destination or private stage.
-- `sap-forks` mixes edits, staging, restores, removals, detached forks and batches of two or three branches. After each step the model checks staged, working and untracked bytes, saved builds and opt-outs, branch names and the source index. A collision must leave no extra branches or worktrees.
+- `sap-forks` mixes edits, staging, restores, removals, detached forks and batches of two or three branches. After each step the model checks staged, working and untracked bytes, saved builds and opt-outs, branch names and the source index. It derives file counts and logical size from the expected contents and compares them with `stats`. A collision must leave no extra branches or worktrees.
 - `sap-config` changes a destination-only include between identity settings, CRLF conversion, a nested include and a missing file. It checks when Sap shares, delegates or refuses, including on retries. It compares checkout bytes, staged edits, ignored builds and branch registrations after each action.
 
 All four models check the registered worktrees, file contents and absence of leftover private stages after every step.

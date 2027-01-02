@@ -1,0 +1,124 @@
+namespace sap
+
+// APFS reports private blocks per file, including the effect of clones
+// outside the worktrees and snapshots. No block addresses are available to
+// deduplicate the shared portion, so label it as a sum of references.
+priv struct Usage {
+    files: u64 = 0,
+    logical: u64 = 0,
+    allocated: u64 = 0,
+    exclusive: u64 = 0,
+    unknown: u64 = 0,
+    links: Set<std.sys.FileId> = Set.new(),
+}
+
+priv fn count_file(mut usage: Usage, id: std.sys.FileId, links: u64, len: u64, allocated: u64,
+                   data_bytes: u64, exclusive: u64, compressed: bool)
+    fails { Problem } {
+    if links > 1 && !usage.links.insert(id) { return }
+    if data_bytes > allocated || allocated > std.u64.MAX - usage.allocated || len > std.u64.MAX - usage.logical {
+        fail Problem { why: "inconsistent or overflowing APFS allocation data" }
+    }
+    usage.files += 1
+    usage.logical += len
+    usage.allocated += allocated
+    // A compressed file can store its data in the resource fork. Neither
+    // zero private bytes nor mismatched fork sizes prove that data is shared.
+    if compressed || exclusive > data_bytes { usage.unknown += allocated }
+    else {
+        usage.unknown += allocated - data_bytes
+        usage.exclusive += exclusive
+    }
+}
+
+priv fn measure_tree(root: str, root_id: std.sys.FileId, mut visited: Set<std.sys.FileId>, mut usage: Usage)
+    needs { std.os.Libc, Darwin } fails { Problem } {
+    if volume_type(root) != "apfs" { fail Problem { why: "stats requires APFS: $root" } }
+    let pending: Vec<(str, std.sys.FileId)> = [(root.clone(), root_id)]
+    let buf = std.bytes.Bytes.zeroed(32768)
+    while (try pending.pop()) is .Ok((path, expected)) {
+        if !visited.insert(expected) { continue }
+        let dir = open_dir(path) catch {
+            std.os.Errno { code } => fail Problem { why: "cannot open directory: $path (errno $code)" },
+        }
+        defer dir.close_quiet()
+        let raw = dir.borrow().fstat() ?? fail Problem { why: "cannot inspect directory: $path" }
+        let actual = std.sys.stat_meta(raw)
+        // The parent can report the covered directory rather than the mount.
+        if actual.dev != root_id.dev && expected != root_id { continue }
+        if actual.file_id() != .Some(expected) {
+            fail Problem { why: "directory changed during scan: $path" }
+        }
+        let _ = read_bulk(dir, mut buf, true) { name, meta, allocated, data_bytes, exclusive =>
+            if std.text.eq_ignore_ascii_case(name, ".git") || meta.dev.to_u64() != root_id.dev { return }
+            let id = std.sys.FileId { dev: root_id.dev, low: meta.inode }
+            if meta.kind is .Dir {
+                pending.push(("$path/$name", id))
+            } else if meta.kind is .File {
+                count_file(mut usage, id, meta.nlink, meta.len, allocated, data_bytes, exclusive, meta.flags & 0x20 != 0)?
+            }
+        } catch {
+            std.os.Errno { code } => fail Problem { why: "cannot measure $path (errno $code)" },
+            _ => ?,
+        }
+    }
+}
+
+priv fn display_bytes(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let i = 0u64
+    let unit = 1024u64
+    while bytes / unit >= 1024 && i + 1 < units.len() { unit *= 1024; i += 1 }
+    let tenth = (bytes % unit * 10 + unit / 2) / unit
+    "${bytes / unit + tenth / 10}.${tenth % 10} ${units[i]} ($bytes B)"
+}
+
+priv fn stats() -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
+    let common = one_line(capture(git(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?)?
+    let admin = std.sys.Fs.stat(common)?.file_id() ?? fail Problem { why: "unknown Git directory" }
+    let list = capture(git(["worktree", "list", "--porcelain", "-z"]))?
+    if !list.ends_with("\0\0") { fail Problem { why: "incomplete Git worktree list" } }
+    let usage = Usage {}
+    let visited: Set<std.sys.FileId> = Set.new()
+    let _ = visited.insert(admin)
+    let roots: Set<std.sys.FileId> = Set.new()
+    let missing = 0u64
+    for record in list.split("\0\0") {
+        if record.is_empty() { continue }
+        let fields = record.split_views("\0")
+        if fields.contains("bare") { continue }
+        let root = fields[0].strip_prefix("worktree ") ?? fail Problem { why: "unexpected Git worktree record" }
+        if !root.starts_with("/") { fail Problem { why: "unexpected Git worktree path" } }
+        // With --separate-git-dir or a submodule Git can list the admin
+        // directory as the first entry. Resolve it from the main checkout.
+        if root == common {
+            if one_line(capture(git(["rev-parse", "--absolute-git-dir"]))?)? != common {
+                fail Problem { why: "separate Git directory: run git sap stats from the main worktree" }
+            }
+            root = one_line(capture(git(["rev-parse", "--show-toplevel"]))?)?
+        }
+        let st = std.sys.Fs.lstat(root) catch {
+            std.sys.IoError { kind: .NotFound, .. } => { missing += 1; continue },
+            _ => ?,
+        }
+        let id = st.file_id() ?? fail Problem { why: "cannot identify $root" }
+        // A registration can outlive its checkout. Don't count an unrelated
+        // directory moved into its place, or follow a replaced root.
+        if !(st.kind is .Dir) { fail Problem { why: "expected a real worktree: $root" } }
+        let top = one_line(capture(git(["-C", root.clone(), "rev-parse", "--show-toplevel"]))?)?
+        let git_dir = one_line(capture(git(["-C", root.clone(), "rev-parse", "--path-format=absolute", "--git-common-dir"]))?)?
+        if std.sys.Fs.stat(top)?.file_id() != .Some(id) || std.sys.Fs.stat(git_dir)?.file_id() != .Some(admin) {
+            fail Problem { why: "worktree registration changed: $root" }
+        }
+        if roots.insert(id) { measure_tree(top, id, mut visited, mut usage)? }
+    }
+    let shared = usage.allocated - usage.exclusive - usage.unknown
+    let skipped = if missing == 0 { "" } else { " ($missing missing)" }
+    std.sys.Stdio.write_out("Worktrees: ${roots.len()}$skipped\nRegular files: ${usage.files}\n")?
+    std.sys.Stdio.write_out("Logical size: ${display_bytes(usage.logical)}\nAllocated: ${display_bytes(usage.allocated)}\n")?
+    std.sys.Stdio.write_out("Private: ${display_bytes(usage.exclusive)}\nShared references: ${display_bytes(shared)}\n")?
+    if usage.unknown > 0 { std.sys.Stdio.write_out("Sharing unknown: ${display_bytes(usage.unknown)}\n")? }
+    std.sys.Stdio.write_out("Shared blocks count once per file and can include other clones or snapshots.\n")?
+    0
+}

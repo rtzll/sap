@@ -1,0 +1,89 @@
+namespace tools
+
+test "stats does not label a private resource fork as shared data" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-stats-resource-")?
+        defer tmp.close()?
+        let r = environment(tmp.path(), false)?
+        let _ = r.git(["init", "-q", "--template=", "-b", "main"])?
+        put(tmp.join("file")?, "data")?
+        let _ = execute(r.command("/bin/dd", ["if=/dev/zero", "of=file/..namedfork/rsrc", "bs=65536", "count=2"]))?
+        let out = r.git(["sap", "stats"])?
+        assert out.contains("Logical size: 4 B")
+        assert out.contains("Shared references: 0 B\nSharing unknown:")
+    }
+}
+
+test "stats resolves a separate Git directory and canonicalizes linked roots" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-stats-layout-")?
+        defer tmp.close()?
+        let r = environment(tmp.path(), false)?
+        let _ = r.git(["init", "-q", "--template=", "-b", "main", "--separate-git-dir=admin", "repo"])?
+        let main = r.at(tmp.join("repo")?)
+        put("${main.dir}/file", "abc")?
+        main.commit()?
+        let _ = main.git(["worktree", "add", "-d", "../parent/copy"])?
+        std.sys.Fs.rename(tmp.join("parent")?, tmp.join("actual")?)?
+        std.sys.Fs.symlink("actual", tmp.join("parent")?)?
+        assert main.git(["sap", "stats"])?.starts_with("Worktrees: 2\nRegular files: 2\nLogical size: 6 B")
+        assert r.at(tmp.join("actual/copy")?).reject(["sap", "stats"])?.contains("main worktree")
+    }
+}
+
+// Compare the bulk query with independent single-file getattrlist calls.
+test "stats measures private and shared file allocation across linked worktrees" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-stats-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let root = r.dir.clone()
+        let copy = "$root-feature"
+        let _ = r.git(["sap", "fork", "-b", "feature"])?
+        std.sys.Fs.create_dir("$copy/cache")?
+        put("$copy/cache/build", "ignored")?
+        put("$root/extra", "untracked")?
+        std.os.link("$root/extra", "$copy/alias")?
+        std.sys.Fs.symlink("..", "$copy/loop")?
+        let _ = execute(r.command("/usr/bin/mkfifo", ["pipe"]))?
+        let index = std.sys.Fs.read("$root/.git/index")?
+        let linked = r.at("$copy/dir")
+        for edit in [false, true] {
+            if edit { put("$copy/keep", std.text.repeat("abcdefgh", 32768))? }
+            let logical = 0u64
+            let private_bytes = 0u64
+            let paths: Vec<str> = ["$root/extra", "$copy/cache/build"]
+            for dir in [root.clone(), copy.clone()] {
+                for file in ["file", "keep", ".gitignore", "dir/tool"] { paths.push("$dir/$file") }
+            }
+            for path in paths {
+                logical += std.sys.Fs.stat(path)?.len
+                private_bytes += allocation(path)?.bytes
+            }
+            let out = r.git(["sap", "stats"])?
+            assert out == linked.git(["sap", "stats"])?
+            assert out.starts_with("Worktrees: 2\nRegular files: 10\n")
+            assert out.contains("($logical B)\nAllocated:")
+            assert out.contains("($private_bytes B)\nShared references:")
+            assert !out.contains("Shared references: 0 B")
+        }
+        assert std.sys.Fs.read("$root/.git/index")? == index
+    }
+}
+
+test "stats counts nested worktrees once and distinguishes missing and replaced roots" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-stats-nested-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["worktree", "add", "-d", "nested"])?
+        assert r.git(["sap", "stats"])?.starts_with("Worktrees: 2\nRegular files: 8\n")
+        let nested = "${r.dir}/nested"
+        std.sys.Fs.rename(nested, tmp.join("moved")?)?
+        assert r.git(["sap", "stats"])?.starts_with("Worktrees: 1 (1 missing)\nRegular files: 4\n")
+        std.sys.Fs.symlink("../moved", nested)?
+        let out = execute(r.command("git", ["sap", "stats"]), true)?
+        assert out.stdout.is_empty() && out.stderr.contains("real worktree")
+        assert r.reject(["sap", "stats", "main"])?.contains("usage: git sap stats")
+    }
+}

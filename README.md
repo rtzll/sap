@@ -85,6 +85,15 @@ Here’s what a second worktree cost on [Pulumi’s docs](docs/benchmark.md#pulu
 
 Medians of six runs on an M1 Pro with prewarming off. Git can be faster on [small repositories](docs/benchmark.md#time-to-a-clean-worktree).
 
+### Measure your worktrees
+
+Run `git sap stats` to see totals for the repository’s registered APFS worktrees, including ignored builds and untracked files. Sap counts hard links once and skips `.git`, symlinks and directory metadata. With a separate Git directory, run it from the main worktree.
+
+- **Logical size** sums file lengths. **Allocated** sums disk allocation for those files.
+- **Private** is the allocation APFS marks exclusive to each file.
+- **Shared references** counts a block referenced by three files three times. Other clones and snapshots can also share those blocks, so this figure can’t tell you exactly how much disk space Sap saved.
+- **Sharing unknown** appears when Sap can’t classify some allocation, such as resource forks or compressed files.
+
 ## Build on macOS
 
 Sap is written in [Blood](https://blood-lang.org/). To build from source, install the Xcode Command Line Tools (Apple Clang 17 or later) and [Blood](https://github.com/anomalyco/blood#get-started) on an Apple Silicon Mac running macOS 15 or later. Sap pins Blood 0.0.30. Run these commands from the `sap` directory:
@@ -120,6 +129,7 @@ sh scripts/install.sh "$HOME/.local"
 | Choose a folder | `git sap new -b fix/login ../login` |
 | Try an idea without a branch | `git sap new --detach ../experiment` |
 | List worktrees | `git sap list` |
+| Measure APFS allocation across worktrees | `git sap stats` |
 | Remove a worktree and keep its branch | `git sap remove ../login` |
 | Reopen that branch in a worktree | `git sap new ../login fix/login` |
 | Check Git, APFS and prewarming | `git sap doctor` |

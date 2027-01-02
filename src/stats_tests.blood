@@ -1,0 +1,48 @@
+namespace sap
+
+test "stats label file lengths separately from rounded APFS allocations" {
+    assert display_bytes(0) == "0 B"
+    assert display_bytes(1024) == "1.0 KiB (1024 B)"
+    assert display_bytes(2047) == "2.0 KiB (2047 B)"
+    assert display_bytes(std.u64.MAX).starts_with("16.0 EiB")
+    let usage = Usage {}
+    let id = std.sys.FileId { dev: 1, low: 2 }
+    count_file(mut usage, id, 1, std.u64.MAX, 0, 0, 0, false)?
+    assert (try count_file(mut usage, id, 1, 1, 0, 0, 0, false)).is_err()
+    assert (try count_file(mut usage, id, 1, 0, 4096, 8192, 0, false)).is_err()
+}
+
+test "stats exclude compressed files and resource forks from shared references" {
+    let usage = Usage {}
+    let id = std.sys.FileId { dev: 1, low: 2 }
+    count_file(mut usage, id, 1, 65536, 16384, 16384, 0, true)?
+    count_file(mut usage, id, 1, 5, 12288, 4096, 4096, false)?
+    assert usage.unknown == 24576 && usage.exclusive == 4096
+    assert usage.allocated == usage.unknown + usage.exclusive
+}
+
+@tag("fuzz")
+test "stats count hard links once and keep shared references separate across volumes" (seed: u64, mut t: std.Tape) {
+    let usage = Usage {}
+    let seen: Vec<u64> = []
+    let private_blocks = 0u64
+    let blocks = 0u64
+    let logical = 0u64
+    for _ in 0..t.uint_span(1, 32) {
+        let n = t.pick(12)
+        let id = std.sys.FileId { dev: n / 4, low: n % 4 + 1 }
+        let len = (n + 1) * 4096
+        let allocated = n * 4096
+        let exclusive = (n / 2) * 4096
+        count_file(mut usage, id, 2, len, allocated, allocated, exclusive, false)?
+        if !seen.contains(n) {
+            seen.push(n)
+            private_blocks += n / 2
+            blocks += n
+            logical += len
+        }
+        assert usage.files == seen.len() && usage.logical == logical
+        assert usage.exclusive == private_blocks * 4096
+        assert usage.allocated - usage.exclusive == (blocks - private_blocks) * 4096
+    }
+}

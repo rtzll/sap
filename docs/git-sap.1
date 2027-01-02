@@ -1,4 +1,4 @@
-.Dd December 29, 2026
+.Dd January 2, 2027
 .Dt GIT-SAP 1
 .Os
 .Sh NAME
@@ -42,6 +42,7 @@
 .Nm git sap list
 .Op Fl Fl porcelain
 .Op Fl z
+.Nm git sap stats
 .Nm git sap remove
 .Op Fl Fl force
 .Ar path
@@ -100,6 +101,16 @@ Pause edits and builds first: the copy is not atomic.
 Sap skips prewarmed checkouts and stops if it cannot preserve the changes.
 Resolve conflicts and clear intent-to-add, skip-worktree and assume-unchanged
 entries before forking.
+.It Cm stats
+Show logical size, allocated bytes, private allocation and shared references
+for regular files in registered APFS worktrees, including ignored builds.
+Hard links count once.
+Sap skips missing worktrees, .git entries, symlinks and nested mounts.
+With a separate Git directory, run this from the main worktree.
+Sap reports resource forks and compressed files as sharing unknown.
+Shared references count each shared block once per file and can include
+clones or snapshots outside this repository.
+They cannot tell you the exact savings from using Sap.
 .It Cm list , remove
 Pass arguments to
 .Xr git-worktree 1 .

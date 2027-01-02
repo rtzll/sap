@@ -64,11 +64,23 @@ priv fn entry_matches_stat(raw: std.sys.CStat, expected: EntryMeta) -> bool {
 
 priv fn bulk_entries(dir: std.os.DirFd, mut buf: std.bytes.Bytes) -> Vec<BulkEntry>
     needs { Darwin } fails { Problem, std.os.Errno } {
+    read_bulk(dir, mut buf, false) { _, _, _, _, _ => }?
+}
+
+// Keep allocation accounting opt-in: the checkout path never asks APFS
+// for private sizes. Both layouts use the returned masks and 4-byte packing.
+@inline
+priv fn read_bulk(dir: std.os.DirFd, mut buf: std.bytes.Bytes, measure: bool,
+                  account: (str, EntryMeta, u64, u64, u64) -> () fails E) -> Vec<BulkEntry>
+    needs { Darwin } fails { Problem, std.os.Errno, E } {
     let out: Vec<BulkEntry> = []
-    let attrs = BulkAttrs {}
+    // ATTR_FILE_ALLOCSIZE, ATTR_FILE_DATAALLOCSIZE, ATTR_CMNEXT_PRIVATESIZE,
+    // FSOPT_ATTR_CMN_EXTENDED. Only the data fork has a comparable private size.
+    let attrs = if measure { BulkAttrs { file: 0x605, forkattr: 8 } } else { BulkAttrs {} }
+    let flags = if measure { FSOPT_NOFOLLOW | 0x20 } else { FSOPT_NOFOLLOW }
     loop {
         let raw = buf.slice_mut(0, buf.len())
-        let count = Darwin.getattrlistbulk(dir.raw_fd(), attrs, mut raw, FSOPT_NOFOLLOW)?
+        let count = Darwin.getattrlistbulk(dir.raw_fd(), attrs, mut raw, flags)?
         if count == 0 { break }
         let pos = 0u64
         for _ in 0..count.to_u64() {
@@ -120,6 +132,9 @@ priv fn bulk_entries(dir: std.os.DirFd, mut buf: std.bytes.Bytes) -> Vec<BulkEnt
             cur += 8
             let nlink = 1u64
             let len = 0u64
+            let allocated = 0u64
+            let data_bytes = 0u64
+            let exclusive = 0u64
             if (dir_bits & 0x00000002) != 0 {
                 if cur + 4 > end { fail Problem { why: "truncated directory count" } }
                 nlink = std.bytes.load_u32_le(buf, cur).to_u64() + 2
@@ -130,10 +145,31 @@ priv fn bulk_entries(dir: std.os.DirFd, mut buf: std.bytes.Bytes) -> Vec<BulkEnt
                 nlink = std.bytes.load_u32_le(buf, cur).to_u64()
                 cur += 4
             }
+            if measure && file_bits & 4 != 0 {
+                if cur + 8 > end { fail Problem { why: "truncated file allocation" } }
+                allocated = std.bytes.load_u64_le(buf, cur)
+                cur += 8
+            }
             if (file_bits & 0x00000200) != 0 {
                 if cur + 8 > end { fail Problem { why: "truncated file length" } }
                 len = std.bytes.load_u64_le(buf, cur)
                 cur += 8
+            }
+            if measure {
+                let extended = std.bytes.load_u32_le(buf, pos + 20)
+                if file_bits & 0x400 != 0 {
+                    if cur + 8 > end { fail Problem { why: "truncated data allocation" } }
+                    data_bytes = std.bytes.load_u64_le(buf, cur)
+                    cur += 8
+                }
+                if extended & 8 != 0 {
+                    if cur + 8 > end { fail Problem { why: "truncated private allocation" } }
+                    exclusive = std.bytes.load_u64_le(buf, cur)
+                    cur += 8
+                }
+                if kind is .File && (extended & 8 == 0 || file_bits & 0x404 != 0x404) {
+                    fail Problem { why: "missing APFS allocation data: $name" }
+                }
             }
             if kind is .File && ((file_bits & 0x00000201) != 0x00000201) {
                 fail Problem { why: "incomplete file metadata: $name" }
@@ -144,10 +180,9 @@ priv fn bulk_entries(dir: std.os.DirFd, mut buf: std.bytes.Bytes) -> Vec<BulkEnt
             if name_start < cur || name == "." || name == ".." || name.contains("/") || name.contains("\0") {
                 fail Problem { why: "invalid directory entry name" }
             }
-            out.push(BulkEntry {
-                name: move name,
-                meta: EntryMeta { kind, dev, inode, mode, nlink, len, modified_sec, modified_nsec, changed_sec, changed_nsec, flags },
-            })
+            let meta = EntryMeta { kind, dev, inode, mode, nlink, len, modified_sec, modified_nsec, changed_sec, changed_nsec, flags }
+            if measure { account(name, meta, allocated, data_bytes, exclusive)? }
+            else { out.push(BulkEntry { name: move name, meta }) }
             pos = end
         }
     }

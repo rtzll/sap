@@ -2,7 +2,7 @@
 
 local -a refs
 if (( CURRENT == 2 )); then
-    compadd -- new add fork list remove warm cool doctor help --version -h --help
+    compadd -- new add fork list stats remove warm cool doctor help --version -h --help
     return
 fi
 case $words[CURRENT-1] in

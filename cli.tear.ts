@@ -327,8 +327,10 @@ function openForks(dir: string) {
       }
     },
     observe() {
+      const stats = git("sap", "stats").split("\n").slice(0, 3)
       return {
         unchanged,
+        stats,
         slots: dirs.map(root => existsSync(root) ? {
           working: readFileSync(`${root}/${note}`, "utf8"),
           staged: git("-C", root, "show", `:${note}`),
@@ -402,6 +404,16 @@ export const forks = test<ForkAction, ForkState, { repo: typeof forkRepo }>({
   },
   check({ state: s, snapshots: { repo: actual }, collect }) {
     expect(actual.slots, "copies-and-indexes").toEqual([...s.slots])
+    // The fixture only writes short ASCII strings. Derive lengths from
+    // modeled contents independently of the filesystem and APFS block size.
+    const files = s.slots.flatMap(slot => slot ? [
+      "unchanged", "cache/\n", "a", "b", "c", slot.working,
+      ...(slot.extra === null ? [] : [slot.extra]), ...(slot.cache ? ["build"] : []),
+    ] : [])
+    expect(actual.stats, "worktree-usage").toEqual([
+      `Worktrees: ${s.slots.filter(Boolean).length}`, `Regular files: ${files.length}`,
+      `Logical size: ${files.join("").length} B`,
+    ])
     expect(actual.heads, "no-stray-branches").toEqual(s.slots.flatMap(slot => slot?.branch ? [slot.branch] : []).sort())
     if (s.slots.slice(1).filter(slot => slot?.branch).length >= 2) collect("batch")
     expect(actual.registered, "registrations").toEqual(s.slots.filter(Boolean).length)

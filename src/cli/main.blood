@@ -12,6 +12,7 @@ git sap — Copy-on-write Git worktrees for macOS
   git sap fork -b <branch> -b <branch> ... [--untracked] [--include <dir>]...
   git sap fork --detach <path> [--untracked] [--include <dir>]...
   git sap list [--porcelain] [-z]
+  git sap stats                        # APFS allocation across worktrees
   git sap remove [--force] <path>
   git sap warm <branch> [--slots <n>]  # keep n spares ready (default: 1)
   git sap cool                         # remove Sap's hook and unused spares
@@ -393,11 +394,13 @@ priv fn run() -> u8 needs { Checkout }
             0
         },
         ("doctor", 0) => doctor()?,
-        ("doctor", 1) if words[0] == "-h" || words[0] == "--help" => {
+        ("stats", 0) => stats()?,
+        ("doctor" | "stats", 1) if words[0] == "-h" || words[0] == "--help" => {
             std.sys.Stdio.write_out(HELP)?
             0
         },
         ("doctor", _) => fail Problem { why: "usage: git sap doctor" },
+        ("stats", _) => fail Problem { why: "usage: git sap stats" },
         ("new" | "add", _) => add(move words)?,
         ("fork", _) => add(move words, true)?,
         ("list" | "remove", _) => worktree(action, words)?,
