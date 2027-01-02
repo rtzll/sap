@@ -1,5 +1,31 @@
 namespace tools
 
+test "batch fork respects the volume's case rules for sibling paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-case-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let args: Vec<str> = ["sap", "fork", "-b", "trial/A", "-b", "trial/a"]
+        let _ = r.git(["config", "core.ignorecase", "true"])?
+        let _ = r.reject(args.clone())?
+        assert r.git(["branch", "--list", "trial/*"])?.is_empty()
+        assert !std.sys.Fs.exists("${r.dir}-trial-A")?
+        let _ = r.git(["config", "core.ignorecase", "false"])?
+        if std.sys.Fs.exists("${r.dir}/FILE")? {
+            let _ = r.reject(move args)?
+            assert r.git(["branch", "--list", "trial/*"])?.is_empty()
+            assert !std.sys.Fs.exists("${r.dir}-trial-A")?
+        } else {
+            let _ = r.git(move args)?
+            for suffix in ["A", "a"] {
+                let dst = r.at("${r.dir}-trial-$suffix")
+                assert dst.git(["branch", "--show-current"])? == "trial/$suffix\n"
+                compare_fork(r, dst)?
+            }
+        }
+    }
+}
+
 test "batch fork honors per-file cloning for private copies including dangling links" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-batch-files-")?

@@ -300,7 +300,7 @@ test "missing registrations protect refs until explicitly forced, twice for a lo
             std.sys.Fs.rename(tmp.join("wt")?, tmp.join("moved")?)?
             let refs = r.git(["show-ref"])?
             let list = r.git(["worktree", "list", "--porcelain", "-z"])?
-            for line in ["new -b trial ../wt", "new -B old .././wt/", "fork -b trial ../wt",
+            for line in ["new -b trial ../wt", "new -B old .././wt/", "fork -b trial ../wt", "new -B old ../WT",
                          "add --quiet ../wt", "new --lock --reason -ff -B old ../wt",
                          "new -ff --no-force -B old -- ../wt"] {
                 assert r.reject("sap $line".split(" "))?.contains("registered")

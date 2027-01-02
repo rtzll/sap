@@ -174,11 +174,26 @@ priv fn registration_lock(common: str, watcher: std.sys.SignalWatcher)
     (move fd, move key)
 }
 
+// Git can fold case even on a case-sensitive volume. GIT_CONFIG can
+// redirect just this query, so keep the conservative match in that case.
+priv fn git_folds_case() -> bool needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var_bytes("GIT_CONFIG").is_some() { return true }
+    let value = capture(git(["config", "--type=bool", "--default=false", "--get", "core.ignorecase"])) ?? return true
+    value != "false\n"
+}
+
+// Require a live directory under the registered spelling, even if Git
+// distinguishes case. A missing worktree could be a stale registration.
+priv fn distinct_sibling(root: view str, dest: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(dest)) is .Err(std.sys.IoError { kind: .NotFound, .. })
+        && (try std.sys.Fs.lstat(root)) is .Ok(st) && st.kind is .Dir
+}
+
 // A moved worktree leaves a registration even when lstat sees no directory.
 // Git changes refs before checking it. Inspect the live list under our lock,
 // including locked entries, which Git does not mark as prunable.
 priv fn check_registration(common: str, path: view str, force: u64)
-    needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     if force >= 2 || !std.sys.Fs.exists("$common/worktrees")? { return }
     let dest = std.sys.Fs.resolve(path.to_owned())?
     let list = capture(git(["worktree", "list", "--porcelain", "-z"]))?
@@ -188,7 +203,10 @@ priv fn check_registration(common: str, path: view str, force: u64)
         if !record.starts_with("worktree /") { fail Problem { why: "unexpected Git worktree path" } }
         let end = record.find("\0") ?? record.len()
         let root: view str = record["worktree ".len()..end]
-        if root != dest && !std.text.eq_ignore_ascii_case(root, dest) { continue }
+        if root != dest {
+            if !std.text.eq_ignore_ascii_case(root, dest) { continue }
+            if distinct_sibling(root, dest) && !git_folds_case() { continue }
+        }
         if record.ends_with("\0locked") || record.contains("\0locked ") || record.contains("\0locked\0") {
             fail Problem { why: "$path is registered and locked. Inspect git sap list --porcelain before retrying." }
         }

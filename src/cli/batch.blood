@@ -64,6 +64,11 @@ priv fn batch_paths(repo: Repo, names: Vec<str>, stage: Stage) -> Vec<str>
         check_destination(path, true, true)?
         let req = Request { path, contents: .Tracked, start: .Head, detached: false, print_path: false }
         let dest = preflight(req, repo)?
+        for earlier in paths {
+            if std.text.eq_ignore_ascii_case(earlier, dest) && git_folds_case() {
+                fail Problem { why: "Git treats these destinations as the same path: $earlier and $dest" }
+            }
+        }
         check_registration(repo.common, dest, 0)?
         check_post_checkout(repo.hooks, dest)?
         paths.push(move dest)

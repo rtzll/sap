@@ -1,5 +1,16 @@
 namespace sap
 
+test "registration distinguishes live case-sensitive siblings but protects stale names" {
+    provide { std.sys.MemFs } {
+        assert !distinct_sibling("/repo-A", "/repo-a")
+        std.sys.Fs.create_dir("/repo-A")?
+        assert !distinct_sibling("/repo-A", "/repo-A")
+        assert distinct_sibling("/repo-A", "/repo-a")
+        std.sys.Fs.create_dir("/repo-a")?
+        assert !distinct_sibling("/repo-A", "/repo-a")
+    }
+}
+
 @tag("fuzz")
 test "batch fork accepts only disjoint branch names in complete pairs" (seed: u64, mut t: std.Tape) {
     let choices = ["one", "one/two", "two", "two/three", "λ", "one2", "-d", ""]
