@@ -65,7 +65,7 @@ Git worktrees already share history. Sap uses APFS copy-on-write clones to share
 
 ![Git writes two sets of blocks for the same file. With Sap, main and feature/auth have separate files backed by one set of APFS blocks.](docs/worktrees.svg)
 
-For `new`, Sap checks each clone against the requested commit [in parallel](docs/benchmark.md#spreading-file-work-across-directories). Git supplies any files that differ or are missing from your current worktree.
+[Sap’s goal](docs/development.md#design-principle) is to create worktrees as fast as possible while preserving the Git behavior you rely on. For `new`, Sap checks each clone against the requested commit [in parallel](docs/benchmark.md#spreading-file-work-across-directories). Git supplies any files that differ or are missing from your current worktree.
 
 Here’s what a second worktree cost on [Pulumi’s docs](docs/benchmark.md#pulumi-docs) (14,811 files):
 

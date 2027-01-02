@@ -29,6 +29,16 @@ For `just install`, the default prefix is `~/.local`. In Zsh, add `fpath=("$HOME
 
 Doctor checks the paths and attributes at `HEAD` without changing the index or running a checkout. If a submodule, checkout filter or Git setting sends `git sap new` to Git, doctor reports the reason and exits with status 1. It also exits with status 1 if it cannot inspect the repository, including when Git lacks `git check-attr --source`. That option is needed only for the diagnostic.
 
+## Design principle
+
+**Maximize performance while preserving the Git semantics users depend on.** Git is the reference for correctness. Sap gets to choose the fastest safe implementation.
+
+For a clean `new`, compare the result with `git worktree add`: file contents and permissions, the index, branch and upstream, worktree registration and hook effects. A clean `git status` alone can miss a difference in line endings. If Sap can’t verify a clean checkout before registration, it [leaves the checkout to Git](#when-sap-uses-git).
+
+For behavior specific to Sap, test the promise each command makes. `fork` keeps staged and unstaged edits separate. `--include` keeps copied builds ignored. Sap can also stop earlier than Git to protect existing work, such as refusing to reset a branch when the destination is already occupied.
+
+When proposing an optimization, show both the [correctness checks](#test) and the [benchmark](benchmark.md). Include the first `git status` in checkout timings so moving work to the next command shows up in the result.
+
 ## How Sap creates a worktree
 
 Suppose you’ve edited `README.md` and left a large `assets` folder untouched. A new worktree needs the committed README and an independent copy of the assets. Git supplies the README. APFS lets both copies of the assets use the same disk blocks until someone writes to them.
