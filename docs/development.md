@@ -99,7 +99,11 @@ Sap checks the default hooks directory or an absolute `core.hooksPath` before pr
 
 Sap uses the last value of `core.autocrlf`, `core.eol`, `core.sparseCheckout` and `worktree.guessRemote`. For example, a repository can turn off a global `core.autocrlf` setting and still share files.
 
-With `includeIf` rules based on the branch or Git directory, settings can appear or disappear in the destination. Even an inactive rule can affect checkout. Sap delegates `new` to Git and stops `fork`, `--include` and prewarming before registration. This also applies to identity-only rules of these kinds because Sap cannot see the contents of inactive includes. Unconditional includes and `hasconfig:remote.*.url` rules using shared remote URLs still allow sharing. Run `git sap doctor` to see which rule caused a fallback.
+You can keep separate work and personal identities with `includeIf`. For `onbranch`, `gitdir` and `gitdir/i` rules, Sap checks the included files even when a rule is inactive in the source. It allows sharing when those files set only `user.name`, `user.email` or `user.signingKey`. Git decides which identity applies in each worktree.
+
+Sap checks up to 16 such rules. Each target must be a readable, regular UTF-8 file of at most 8 KiB. Sap resolves absolute paths, `~/` and paths relative to the declaring file. It asks Git to parse the contents without following nested includes. Before registration it reads the files again under the lock. Only byte-identical contents can reuse a parse from the same checkout.
+
+Other settings, nested includes, symlink targets and files Sap cannot verify send a clean `new` to Git. `fork`, `--include` and prewarming stop. Unconditional includes and `hasconfig:remote.*.url` rules using shared remote URLs still follow the usual checkout checks. Run `git sap doctor` to see which rule caused a fallback.
 
 To see how many files Sap cloned or why it used Git, run `SAP_TRACE=1 git sap new --detach ../scratch`.
 
@@ -258,6 +262,7 @@ The `simulation` tests run Sap’s coordination code on Blood VM fibers. The tap
 
 - [Claims](../src/claim_tests.blood): four readers race for one to four slots. For a stable pool, `verify.linearizable` checks that the observed results admit a serial order respecting call times. Separate tests race a reader with cooling or replacement. `verify.simulate` also checks 64 histories of 24 operations against an independent inventory, resetting `SimDisk` for every trial.
 - [Refill](../src/refill_tests.blood): controlled Git responses and a simulated checkout builder exercise pruning, cancellation, rechecks, publication and retry. Disk faults cover space exhaustion, short writes and I/O errors during pool creation.
+- [Conditional configuration](../src/policy_tests.blood): another task replaces or removes an identity file while Git parses it. A changed file must pass a fresh check before registration. The fuzz test covers malformed records, multiline values and unexpected keys.
 - [Installation](../src/install_tests.blood): fail after every prefix of moves, lose or replace the lock, introduce a competing file or start a build while installing `target/`. Check the actual contents of the private stage, destination and index after each outcome.
 - [Workers](../src/worker_tests.blood): `verify.conform` checks the atomic cursor against a seven-file reference order. Three workers with different completion times check unique claims, full coverage on success and the end of new claims on failure.
 
@@ -279,8 +284,9 @@ The optional [Tear tests](../cli.tear.ts) create a disposable repository per tri
 - `sap-worktrees` makes `feature/auth` and `feature-auth` compete for one folder. It mixes `new`, `add`, edits, restores, removals and reopens.
 - `sap-branches` uses `--include` with three start points: the default `HEAD`, `--from origin/main` and an explicit path at `HEAD~1`. It moves the remote-tracking ref and edits ignored files in either worktree. Reopening must preserve the branch tip and upstream while `--include` copies the current source files. A missing directory must leave no branch, destination or private stage.
 - `sap-forks` mixes edits, staging, restores, removals and repeated forks into three paths. The edited folder has four tracked files and an untracked sibling, so `--untracked` makes the whole folder eligible for cloning. After each step the model compares the staged, working and untracked bytes in every checkout. It checks that a successful or rejected fork leaves the source index byte-for-byte unchanged.
+- `sap-config` changes a destination-only include between identity settings, CRLF conversion, a nested include and a missing file. It checks when Sap shares, delegates or refuses, including on retries. It compares checkout bytes, staged edits, ignored builds and branch registrations after each action.
 
-All three models check the registered worktrees, file contents and absence of leftover private stages after every step.
+All four models check the registered worktrees, file contents and absence of leftover private stages after every step.
 
 From `sap/` with Node.js, npm and Bun installed:
 
@@ -292,4 +298,4 @@ cp cli.tear.ts "$suite/"
 PATH="$PWD:$PATH" "$suite/node_modules/.bin/tear" test "$suite/cli.tear.ts" --seed 731 --runs 64
 ```
 
-For longer histories, add `--max-steps 32`. That gives each model up to 2,048 steps across 64 trials. To run one model, add `--test sap-worktrees`, `--test sap-branches` or `--test sap-forks`. To replay a failure, replace `--seed 731 --runs 64` with `--test <id> --replay <token> --twice`. The [Tear CLI](https://github.com/anomalyco/tear) prints the ID and token with the failing steps. The integration suite runs without Tear.
+For longer histories, add `--max-steps 32`. That gives each model up to 2,048 steps across 64 trials. To run one model, add `--test <id>`, for example `--test sap-config`. To replay a failure, replace `--seed 731 --runs 64` with `--test <id> --replay <token> --twice`. The [Tear CLI](https://github.com/anomalyco/tear) prints the ID and token with the failing steps. The integration suite runs without Tear.

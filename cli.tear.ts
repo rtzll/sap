@@ -2,12 +2,12 @@ import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/m
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
-function repository(dir: string, notePath = "note") {
+function repository(dir: string, notePath = "note", trace = false) {
   const base = mkdtempSync(`${realpathSync(dir)}/trial-`)
   const cwd = `${base}/orchard`
   mkdirSync(cwd)
   const env = {
-    PATH: process.env.PATH!, HOME: cwd, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1",
+    PATH: process.env.PATH!, HOME: cwd, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", SAP_TRACE: trace ? "1" : "0",
     GIT_AUTHOR_NAME: "Sap", GIT_AUTHOR_EMAIL: "sap@example.org",
     GIT_COMMITTER_NAME: "Sap", GIT_COMMITTER_EMAIL: "sap@example.org",
     GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
@@ -372,5 +372,123 @@ export const forks = test<ForkAction, ForkState, { repo: typeof forkRepo }>({
     if (actual.registered === 4) collect("three-agents")
     if (s.slots.some(slot => slot && slot.staged !== s.slots[0]!.staged)) collect("diverged")
     if (s.slots.some(slot => slot && slot.extra !== null && slot.extra !== s.slots[0]!.extra)) collect("independent-extra")
+  },
+})
+
+// Each edit changes a rule that is inactive on main. The bytes written at
+// checkout must stay put even when a later edit changes the effective config.
+const settings = {
+  identity: "[user]\n email = topic@example.org\n",
+  windows: "[core]\n autocrlf = true\n",
+  nested: "[include]\n path = windows\n",
+  missing: null,
+}
+type Setting = keyof typeof settings
+type Checkout = "new" | "include" | "fork"
+type ConfigAction = { op: "configure", setting: Setting } | { op: Checkout | "remove" }
+type ConfigState = {
+  setting: Setting
+  checkout: Checkout | null
+  note: string | null
+  refused: boolean
+}
+
+function openConfig(dir: string) {
+  const { cwd, git, run, commit, dirtySource, close } = repository(dir, "note", true)
+  writeFileSync(`${cwd}/.gitignore`, "cache/\n")
+  commit("clean\n")
+  const intact = dirtySource()
+  mkdirSync(`${cwd}/cache`)
+  writeFileSync(`${cwd}/cache/data`, "build")
+  const file = `${cwd}/.git/conditional`
+  writeFileSync(file, settings.identity)
+  writeFileSync(`${cwd}/.git/windows`, settings.windows)
+  git("config", "includeIf.onbranch:topic.path", "conditional")
+  const target = resolve(cwd, "../trial")
+  return {
+    close,
+    act(a: ConfigAction) {
+      if (a.op === "configure") {
+        const value = settings[a.setting]
+        if (value === null) rmSync(file, { force: true })
+        else writeFileSync(file, value)
+        return "configured"
+      }
+      if (a.op === "remove") {
+        git("worktree", "remove", "--force", target)
+        git("branch", "-D", "topic")
+        return "removed"
+      }
+      const extra = a.op === "include" ? ["--include", "cache"] : []
+      const p = run("sap", a.op === "fork" ? "fork" : "new", "-b", "topic", target, ...extra)
+      const log = p.stderr.toString()
+      if (!p.success) return p.exitCode === 1 && log.includes("conditional") ? "refused" : "error"
+      return log.includes("sap: APFS:") ? "shared" : "delegated"
+    },
+    observe() {
+      const present = existsSync(target)
+      const cache = `${target}/cache/data`
+      return {
+        present, intact: intact(),
+        note: present ? readFileSync(`${target}/note`, "utf8") : null,
+        staged: present ? git("-C", target, "show", ":note") : null,
+        cache: existsSync(cache) ? readFileSync(cache, "utf8") : null,
+        branches: git("for-each-ref", "--format=%(refname:short)", "refs/heads").trim().split("\n"),
+        registered: git("worktree", "list", "--porcelain", "-z").split("\0").filter(s => s.startsWith("branch ")),
+        stages: readdirSync(`${cwd}/.git`).filter(name => name.startsWith("sap-stage-")),
+      }
+    },
+  }
+}
+
+const configRepo = host({
+  open: ctx => openConfig(ctx.dataDir),
+  close: app => app.close(),
+  act: (app, action: ConfigAction) => app.act(action),
+  observe: app => app.observe(),
+})
+
+export const config = test<ConfigAction, ConfigState, { repo: typeof configRepo }>({
+  id: "sap-config", maxSteps: 14, hosts: { repo: configRepo },
+  state: () => ({ setting: "identity", checkout: null, note: null, refused: false }),
+  choices({ state: s }) {
+    const options: Choice<ConfigAction>[] = []
+    for (const setting of Object.keys(settings) as Setting[]) {
+      if (setting !== s.setting) options.push(choice({ op: "configure", setting }))
+    }
+    if (s.checkout) options.push(choice({ op: "remove" }, 5))
+    else for (const op of ["new", "include", "fork"] as const) options.push(choice({ op }, 2))
+    return options
+  },
+  act(w, a) { w.hosts.repo.send(a) },
+  reply({ state: s }, { action: a }, result) {
+    if (a.op === "configure") {
+      expect(result, "config-edit").toEqual("configured")
+      s.setting = a.setting
+    } else if (a.op === "remove") {
+      expect(result, "cleanup").toEqual("removed")
+      s.checkout = s.note = null
+    } else {
+      const expected = s.setting === "identity" ? "shared" : a.op === "new" ? "delegated" : "refused"
+      expect(result, "checkout-policy").toEqual(expected)
+      if (expected === "refused") { s.refused = true; return }
+      s.checkout = a.op
+      const crlf = s.setting === "windows" || s.setting === "nested"
+      s.note = a.op === "fork" ? "unstaged" : crlf ? "clean\r\n" : "clean\n"
+    }
+  },
+  check({ state: s, snapshots: { repo: actual }, collect }) {
+    const refs = s.checkout ? ["main", "topic"] : ["main"]
+    expect(actual.branches, "branch-creation").toEqual(refs)
+    expect(actual.registered, "registrations").toEqual(refs.map(name => `branch refs/heads/${name}`))
+    expect(actual.present, "destination").toEqual(!!s.checkout)
+    expect(actual.note, "checkout-bytes").toEqual(s.note)
+    expect(actual.staged, "index-bytes").toEqual(s.checkout === "fork" ? "staged" : s.checkout ? "clean\n" : null)
+    expect(actual.cache, "ignored-build").toEqual(s.checkout === "include" ? "build" : null)
+    expect(actual.stages, "no-leaked-stage").toEqual([])
+    assert(actual.intact, "source-intact")
+    if (s.checkout && s.refused) collect("retry-after-refusal")
+    if (s.note === "clean\r\n") collect("converted")
+    if (s.checkout) collect(s.checkout)
   },
 })

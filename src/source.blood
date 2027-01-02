@@ -70,7 +70,61 @@ priv fn compatible_setting(key: str, value: str) -> bool {
     }
 }
 
-priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { Problem } {
+// Git reports local origins relative to the worktree root, even when invoked
+// in a subdirectory. A relative include belongs to the declaring file.
+priv fn identity_path(root: str, origin: str, value: str) -> Option<str> needs { std.sys.Env } {
+    if !origin.starts_with("file:") || value.is_empty() || value.contains("\n") { return .None }
+    if value.starts_with("/") { return .Some(value.clone()) }
+    if value.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? return .None
+        if !home.starts_with("/") { return .None }
+        return .Some("$home${value[1..value.len()]}")
+    }
+    // Leave ~user, %(prefix) and ambiguous origins to Git.
+    if value.starts_with("~") || value.starts_with("%(") { return .None }
+    let file: view str = origin["file:".len()..origin.len()]
+    if !file.starts_with("/") && !file.starts_with(".git/") { return .None }
+    let parent = std.path.parent_view(file)?
+    .Some(std.path.join(std.path.join(root, parent.to_owned()), value))
+}
+
+priv fn identity_settings(records: str) -> bool {
+    if records.is_empty() || !records.ends_with("\0") { return false }
+    let start = 0u64
+    while start < records.len() {
+        let end = records.find_from("\0", start) ?? return false
+        let (key, value) = config_pair(records[start..end])
+        if value.is_none() || !(key == "user.name" || key == "user.email" || key == "user.signingkey") {
+            return false
+        }
+        start = end + 1
+    }
+    true
+}
+
+// Never ask Git to open an unchecked path or expand a nested include.
+// Keep file contents and parser diagnostics out of the trace.
+priv fn parse_identity(data: str) -> bool needs { std.sys.Process } {
+    let cmd = git(["config", "--file", "-", "--no-includes", "--null", "--list"])
+    let out = feed_status(cmd, data) ?? return false
+    out.status is .Code { code: 0 } && out.stderr.is_empty() && identity_settings(out.stdout)
+}
+
+// Read again under the registration lock. Only the parser result can be
+// reused, and only for byte-identical input within this one checkout.
+priv fn identity_file(path: str, mut approved: Vec<str>, parse: str -> bool) -> bool needs { std.sys.Fs } {
+    let before = std.sys.Fs.lstat(path) ?? return false
+    if !(before.kind is .File) || before.len > 8192 { return false }
+    let data = small_text(path) ?? return false
+    let known = approved.contains(data)
+    if !known && (data.contains("\0") || !parse(data)) { return false }
+    if (std.sys.Fs.lstat(path) ?? return false) != before { return false }
+    if !known { approved.push(move data) }
+    true
+}
+
+// --show-origin -z separates both the origin and the key/value with NUL.
+priv fn checkout_policy(text: str, worktree_file: bool, identity: (str, str) -> bool) -> Warming fails { Problem } {
     let ref_event = false
     let hook_enabled = true
     let hook: Warming = .Available
@@ -81,6 +135,9 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
     let eol = true
     let start = 0u64
     while start < text.len() {
+        let sep = text.find_from("\0", start) ?? fail Problem { why: "truncated Git config origin" }
+        let origin: view str = text[start..sep]
+        start = sep + 1
         let end = text.find_from("\0", start) ?? fail Problem { why: "truncated Git configuration" }
         let (key, value) = config_pair(text[start..end])
         start = end + 1
@@ -90,12 +147,16 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
         let unsupported = !(boolean is .Some(false))
         match (key, value) {
             ("core.repositoryformatversion", _) => {},
-            // Remote URLs are shared. Branch and gitdir tests can change in
-            // either direction: a currently inactive include has no visible
-            // settings to inspect. Treat unknown conditions conservatively.
+            // Remote URLs are shared. Branch and gitdir rules can switch in
+            // either direction, so the target must be harmless in isolation.
             (_, _) if key.starts_with("includeif.hasconfig:remote.*.url:") && key.ends_with(".path") => {},
-            (_, _) if key.starts_with("includeif.") && key.ends_with(".path") =>
-                fail Problem { why: "conditional Git configuration may change in a linked worktree: $key" },
+            (_, _) if key.starts_with("includeif.") && key.ends_with(".path") => {
+                let known = key.starts_with("includeif.gitdir:") || key.starts_with("includeif.gitdir/i:")
+                    || key.starts_with("includeif.onbranch:")
+                if !known || !(value is .Some(path) && identity(origin.to_owned(), path.to_owned())) {
+                    fail Problem { why: "conditional Git configuration may change in a linked worktree: $key" }
+                }
+            },
             // Git reads config.worktree only with the repository extension.
             // A later override cannot prove the local extension is off.
             ("extensions.worktreeconfig", _) if !worktree_file => {},
@@ -172,15 +233,21 @@ priv fn inspect_source(start: Start) -> (Repo, str)
     all {
         inspect(".", start)?,
         capture(git([
-            "config", "--null", "--get-regexp",
+            "config", "--null", "--get-regexp", "--show-origin",
             "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",
         ]))?,
     }
 }
 
-priv fn check_source(repo: Repo, config: str, dest: str = "") -> Warming
-    needs { std.sys.Fs, Darwin } fails { Problem, std.sys.IoError } {
-    let warming = check_config(config, std.sys.Fs.exists("${repo.admin}/config.worktree")?)?
+priv fn check_source(repo: Repo, config: str, mut approved: Vec<str>, dest: str = "") -> Warming
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, Darwin } fails { Problem, std.sys.IoError } {
+    let rules = 0u64
+    let warming = checkout_policy(config, std.sys.Fs.exists("${repo.admin}/config.worktree")?) { origin, value =>
+        rules += 1
+        if rules > 16 { return false }
+        let .Some(path) = identity_path(repo.root, origin, value) else { return false }
+        identity_file(path, mut approved) { data => parse_identity(data) }
+    }?
     check_post_checkout(repo.hooks, dest)?
     move warming
 }
@@ -192,7 +259,9 @@ priv fn source(start: Start = .Head) -> (Repo, Warming)
         if std.sys.Env.var_bytes(name).is_some() { fail Problem { why: "$name is set" } }
     }
     let (repo, config) = inspect_source(start)?
-    let warming = check_source(repo, config)?
+    let approved: Vec<str> = []
+    let warming = check_source(repo, config, mut approved)?
+    repo.identities = move approved
     for name in ["SAP_NO_POOL", "SAP_NO_BULK", "SAP_NO_CLONE"] {
         if enabled(name) { return (move repo, .Disabled("$name=1")) }
     }

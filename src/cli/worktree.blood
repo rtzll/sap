@@ -312,7 +312,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
             if req.start is .InferBranch { check_inferred_branch(dest)? }
             inspect_source(req.start)?
         }
-        let _ = check_source(current, config, dest)?
+        let _ = check_source(current, config, mut repo.identities, dest)?
         if current.hooks != repo.hooks { fail Problem { why: "hooks directory changed during preparation" } }
         if current.commit != repo.commit {
             let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }

@@ -45,6 +45,127 @@ test "destination-only includes leave checkout to Git before any branch or pool 
     }
 }
 
+test "inactive global identity files allow new, fork, ignored builds and prewarming" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-global-identity-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let global = tmp.join("settings/global")?
+        std.sys.Fs.create_dir(tmp.join("settings")?)?
+        r.env.insert("HOME", tmp.path().clone())
+        r.env.insert("GIT_CONFIG_GLOBAL", global.clone())
+        put(tmp.join("work identity")?, "[user]\n email = work@example.org\n")?
+        put(tmp.join("settings/relative")?, "[user]\n signingKey = test\n")?
+        let _ = r.git(["config", "--global", "includeIf.gitdir:~/work/.path", "~/work identity"])?
+        let _ = r.git(["config", "--global", "includeIf.onbranch:work/*.path", "relative"])?
+        let _ = r.reject(["config", "user.email"])?
+        std.sys.Fs.create_dir("${r.dir}/cache")?
+        put("${r.dir}/cache/data", "ignored")?
+        for action in ["new", "fork"] {
+            let log = r.trace(["sap", action.clone(), "-b", action.clone(), "../$action", "--include", "cache"])?
+            assert log.contains("sap: APFS:") && text(tmp.join("$action/cache/data")?)? == "ignored"
+            assert r.at(tmp.join(action)?).git(["check-ignore", "cache"])? == "cache\n"
+        }
+        let _ = warm(r)?
+        assert r.git(["sap", "doctor"])?.contains("main (1/1 ready)")
+        let log = r.native(["-d", "../hit"])?
+        wait_for_workers(log)?
+        assert log.contains("prewarmed checkout")
+        let _ = r.git(["sap", "cool"])?
+    }
+}
+
+test "unverified conditional files and nested includes keep the checkout guard" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-identity-refuse-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let candidate = tmp.join("identity")?
+        let _ = r.git(["config", "includeIf.onbranch:topic.path", candidate.clone()])?
+        let good = "[user]\n name = Example\n"
+        put(tmp.join("extra")?, good)?
+        std.sys.Fs.symlink("extra", candidate.clone())?
+        assert execute(r.command("git", ["sap", "doctor"]), true)?.stdout.contains("conditional")
+        std.sys.Fs.remove(candidate)?
+        assert execute(r.command("git", ["sap", "doctor"]), true)?.stdout.contains("conditional")
+        let _ = execute(r.command("/usr/bin/mkfifo", [candidate.clone()]))?
+        assert execute(r.command("git", ["sap", "doctor"]), true)?.stdout.contains("conditional")
+        std.sys.Fs.remove(candidate)?
+        std.sys.Fs.write(candidate, [0xff])?
+        assert execute(r.command("git", ["sap", "doctor"]), true)?.stdout.contains("conditional")
+        let refs = r.git(["show-ref"])?
+        for extra in ["[include]\n path = extra\n", "[includeIf \"onbranch:main\"]\n path = extra\n",
+                      "[core]\n excludesFile = private\n", "[core]\n hooksPath = /dev/null\n",
+                      "[filter \"test\"]\n smudge = cat\n", "[other]\n name = unknown\n",
+                      "[malformed", "\0", std.text.repeat("#", 8192)] {
+            put(candidate, "$good$extra")?
+            assert r.reject(["sap", "fork", "-b", "topic", "../wt"])?.contains("conditional")
+            assert !std.sys.Fs.exists(tmp.join("wt")?)?
+        }
+        assert r.git(["show-ref"])? == refs
+        put(candidate, good)?
+        let _ = r.native(["-b", "topic", "../wt"])?
+        assert r.at(tmp.join("wt")?).git(["config", "user.name"])? == "Example\n"
+    }
+}
+
+test "identity inspection accepts the size and rule limits and stops beyond them" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-identity-limits-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let header = "[user]\n email = me@example.org\n#"
+        put("${r.dir}/.git/id", "$header${std.text.repeat("x", 8192 - header.len())}")?
+        let rules = std.text.repeat("[includeIf \"onbranch:other\"]\n path = id\n", 16)
+        put("${r.dir}/.git/rules", rules)?
+        let _ = r.git(["config", "include.path", "rules"])?
+        let _ = r.native(["-d", "../allowed"])?
+        let _ = r.git(["config", "includeIf.onbranch:topic.path", "id"])?
+        assert r.reject(["sap", "fork", "-b", "topic", "../blocked"])?.contains("conditional")
+        assert r.git(["branch", "--list", "topic"])?.is_empty()
+    }
+}
+
+test "identity files are rechecked under the registration lock and only identical bytes reuse a parse" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-identity-change-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let id = "${r.dir}/.git/identity"
+        let seen = tmp.join("seen")?
+        r.env.insert("ID_FILE", id.clone())
+        r.env.insert("SEEN", seen.clone())
+        let _ = r.git(["config", "includeIf.onbranch:topic.path", "identity"])?
+        let _ = r.git(["config", "includeIf.onbranch:other.path", "identity"])?
+        let body = r#"case " $* " in
+    *" config --file - "*) echo read >> "$SEEN" ;;
+    *" config --null --get-regexp "*)
+        if [ -f "$SEEN" ]; then printf '[core]\n autocrlf = true\n' >"$ID_FILE"; fi ;;
+esac"#
+        put(id, "[user]\n name = Example User\n")?
+        let unchanged = intercept(r, tmp.path(), r#"case " $* " in
+    *" config --file - "*) echo read >> "$SEEN" ;;
+esac"#, ["new", "-d", "../unchanged"])?
+        assert unchanged.status is .Code { code: 0 } && unchanged.stderr.contains("sap: APFS:")
+        assert text(seen)? == "read\n"
+        std.sys.Fs.remove(seen)?
+        for action in ["fork", "new"] {
+            // Same byte length as the replacement containing autocrlf.
+            put(id, "[user]\n name = Example1\n")?
+            let out = intercept(r, tmp.path(), body, [action.clone(), "-b", "topic", "../wt"])?
+            assert text(seen)? == "read\nread\n"
+            std.sys.Fs.remove(seen)?
+            assert out.stderr.contains("conditional") && !out.stderr.contains("sap: APFS:")
+            if action == "fork" {
+                assert out.status is .Code { code: 1 } && !std.sys.Fs.exists(tmp.join("wt")?)?
+                assert r.git(["branch", "--list", "topic"])?.is_empty()
+            } else {
+                assert out.status is .Code { code: 0 } && text(tmp.join("wt/file")?)? == "one\r\n"
+            }
+        }
+    }
+}
+
 test "unconditional overrides and numeric booleans keep file sharing available" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-config-global-")?

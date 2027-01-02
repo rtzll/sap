@@ -119,6 +119,8 @@ priv struct Repo {
     common: str,
     hooks: str,
     commit: str,
+    // Exact contents accepted by Git's config parser during this checkout.
+    identities: Vec<str> = [],
 }
 
 priv fn inspect(dir: str, start: Start = .Head) -> Repo

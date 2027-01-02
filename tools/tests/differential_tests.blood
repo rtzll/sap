@@ -101,6 +101,32 @@ test "differential new matches native Git through branch changes, delegation and
     }
 }
 
+test "differential identity includes keep sharing when the active identity changes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-differential-identity-")?
+        defer tmp.close()?
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let (sap, git) = twins(base, "sha1")?
+        for r in [sap.clone(), git.clone()] {
+            put("${r.dir}/.git/source", "[user]\n email = main@example.org\n")?
+            put("${r.dir}/.git/target", "[User]\n Email = topic@example.org\n signingKey = example\n")?
+            put("${r.dir}/.git/linked", "[user]\n name = Linked User\n")?
+            let _ = r.git(["config", "includeIf.onbranch:main.path", "source"])?
+            let _ = r.git(["config", "includeIf.onbranch:topic.path", "target"])?
+            let _ = r.git(["config", "includeIf.gitdir/i:**/WORKTREES/*.path", "linked"])?
+        }
+        let _ = git.git(["worktree", "add", "-b", "topic", "../topic"])?
+        let _ = sap.at("${sap.dir}/dir").native(["-b", "topic", "../../topic"])?
+        let dest = sap.at("$base/sap/topic")
+        same_checkout(dest, git.at("$base/git/topic"), "identity")?
+        same_registration(sap, git, base, "identity")?
+        assert sap.git(["config", "user.email"])? == "main@example.org\n"
+        assert dest.git(["config", "user.email"])? == "topic@example.org\n"
+        assert dest.git(["config", "user.name"])? == "Linked User\n"
+        let _ = dest.native(["-d", "../from-linked"])?
+    }
+}
+
 test "differential fork and include match Git with the requested edits replayed" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-differential-fork-")?
