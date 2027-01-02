@@ -206,7 +206,7 @@ Sap targets trusted local repositories on Apple Silicon Macs. It uses copy-on-wr
 
 - **Git compatibility.** Sap [delegates unsupported clean checkouts to Git](#when-sap-uses-git) unless you requested `--include`. `fork` always stops on unsupported configurations. When Sap handles the checkout itself, it omits the initial reset reflog entry and `ORIG_HEAD`.
 - **Directory cloning.** Apple’s `clonefile(2)` manual discourages directory cloning. Sap limits it to checked trees of directories and regular files and abandons the stage if the copy fails validation. Set `SAP_NO_BULK=1` to disable directory cloning and bypass the pool.
-- **Blob verification.** In SHA-1 repositories, Sap computes standard Git blob IDs without Git’s optional SHA1DC collision detection. Set `SAP_NO_CLONE=1` to let Git handle the entire checkout.
+- **Object IDs.** In SHA-1 repositories, Sap computes standard Git blob and tree IDs without Git’s optional SHA1DC collision detection. Set `SAP_NO_CLONE=1` to let Git handle the entire checkout.
 
 ### If creation stops
 
@@ -229,11 +229,14 @@ SAP_TRACE=1 git sap new -b demo          # pool hit, refill PID, clone count or 
 SAP_PROFILE=1 git sap new -b timings     # elapsed microseconds per foreground phase
 SAP_PROFILE=1 git sap fork -b parallel --include target
 SAP_NO_POOL=1 git sap new -b fresh       # do all preparation in the foreground
+SAP_NO_INDEX_REUSE=1 git sap new -b read # build the foreground index with Git
 SAP_NO_BULK=1 git sap new -b files       # clone files individually
 SAP_NO_CLONE=1 git sap new -b plain      # use Git for the entire checkout
 ```
 
 The [timer](../src/profile.blood) uses a monotonic clock and writes to stderr. `preflight` includes naming an inferred sibling: Sap checks the new branch name while inspecting the source and uses the reported worktree root to derive the path. `revision` includes waiting for the registration lock and checking the destination and start point again. For a fork, `fork-scan` covers collecting the source paths and metadata, and `fork-index-and-files` covers both parallel tasks through the last completion. `include` covers the optional build copy and its checks. For a clean checkout, `plan` includes directory clones. The worker times overlap and are already included in `workers`. To compare elapsed time, use the phase totals.
+
+The `read-tree` and `diff-index` phase names also cover Sap’s own checks when it skips those Git commands. With `SAP_TRACE=1`, look for `verified source index` and `verified private index`, respectively. `no checkout attributes` means Sap could skip `check-attr`.
 
 Sap uses Blood’s pool width, which defaults to one worker per available logical CPU. It starts at most one file worker per eligible file. Set `BLOOD_THREADS=4` before `git sap new` or the [local benchmark](benchmark.md#run-the-local-benchmark) to override the width. Background refills still use at most two workers.
 

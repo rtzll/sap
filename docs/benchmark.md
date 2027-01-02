@@ -174,9 +174,45 @@ The [inputs and reproduction guide](../twig-results/README.md) includes the pins
 
 ## Optimizing Sap
 
+### Reusing a verified index on small repositories
+
+With the Mac’s usual Git configuration, creating a branch and reaching the first status took **20–22% less time** on the two smallest repositories with no other linked worktrees. On Sap’s own repository the reduction was 7%. Git was faster on all three. Sap kept APFS sharing: the warm-up traces showed all 6 and 45 files cloned on the two smallest trees.
+
+Each cell gives two medians in milliseconds: **creation / creation plus first status**. The second clock ends when `git status --porcelain --untracked-files=no` exits. A sibling is a detached checkout of `HEAD` that already exists when timing starts.
+
+| Repository | Siblings | Git 2.98.0 | Sap `762255e` | Sap `c2200e7` |
+| --- | ---: | ---: | ---: | ---: |
+| Workers starter (6 files) | 0 | 34.0 / 45.1 | 80.1 / 90.5 | 59.3 / 70.4 |
+| Workers starter | 1 | 33.8 / 44.8 | 77.5 / 88.4 | 58.5 / 68.8 |
+| git-twig (45 files) | 0 | 38.8 / 51.1 | 80.5 / 91.6 | 62.9 / 73.6 |
+| git-twig | 1 | 39.9 / 52.8 | 84.3 / 95.7 | 63.3 / 73.7 |
+| Sap (107 files, full history) | 0 | 61.1 / 96.1 | 98.4 / 110.2 | 90.8 / 102.6 |
+| Sap | 1 | 60.5 / 95.8 | 94.4 / 105.6 | 88.2 / 99.6 |
+
+The [verified inventory](development.md#how-sap-creates-a-worktree) saves a `read-tree` call. On the first two trees, Sap also verified the finished index itself and ruled out checkout attributes. Sap’s own tree has `.gitattributes`, so Git still checked attributes, wrote that file and compared the finished index. Git handled registration and verified the new `HEAD` in every case.
+
+In 24 separate [profiled runs](development.md#profile-a-checkout) on Workers starter without a sibling, preparing the files and index took a median **1.7 ms**. The other phase medians were 9.4 ms for preflight, 8.0 ms for the locked recheck, 19.0 ms for Git registration and 8.9 ms for verification and installation. These internal timers exclude the Git extension launcher and the first status.
+
+**When the source changes.** We repeated the no-sibling test with one edit, then with the edit staged, then with a clean v4 index. Each checkout requested the committed contents. An unstaged edit let Sap reuse the inventory and have Git write one file. Staging the edit or changing the index format sent Sap through `read-tree`. In those four fallback comparisons the new build took 0.1–1.5 ms longer through status, winning 5–7 of 12 rounds.
+
+| Repository | Source | Git | Sap `762255e` | Sap `c2200e7` |
+| --- | --- | ---: | ---: | ---: |
+| Workers starter | Unstaged | 33.3 / 44.6 | 86.8 / 98.1 | 74.0 / 85.2 |
+| Workers starter | Staged | 33.1 / 43.8 | 88.6 / 99.7 | 88.4 / 99.9 |
+| Workers starter | v4 | 34.6 / 45.8 | 81.6 / 92.6 | 83.0 / 93.8 |
+| git-twig | Unstaged | 37.6 / 50.2 | 87.7 / 98.6 | 73.8 / 84.3 |
+| git-twig | Staged | 37.3 / 49.3 | 84.3 / 95.6 | 85.7 / 97.1 |
+| git-twig | v4 | 35.8 / 47.3 | 75.1 / 85.4 | 75.6 / 85.5 |
+
+**With global and system Git configuration disabled**, the no-sibling medians through status fell from 82.2 to 63.9 ms on Workers starter and from 90.4 to 71.1 ms on git-twig. With a sibling, they fell from 90.1 to 69.4 ms and from 91.1 to 72.3 ms. Axo’s 2,083 files used the ordinary index path: 219.4 to 221.3 ms without a sibling, with each build faster in six rounds.
+
+**Method.** On an M1 Pro with APFS and Blood 0.0.30 release builds, we ran `git sap new -b fix` and `git worktree add -b fix <path>`. Git received the absolute path to the same `repo-fix` folder Sap inferred. We used the [pinned input trees](../twig-results/README.md#inputs-and-samples) with shallow object stores and a separate full clone of Sap reset to `762255e`. The edited files were `cloudflare.config.ts` and `AGENTS.md`. Prewarming was off. We ran one warm-up per tool with Sap tracing enabled, then rotated all six orders with warm caches and tracing off for 24 rounds per clean small checkout and 12 per other case.
+
+All 972 measured checkouts and 51 warm-ups passed. Outside the timer we checked the commit, branch, staged entries, contents, modes, symlinks and distinct file identities. We required nonzero shared references from `git sap stats` for each Sap run, removed each worktree and branch, and checked that the source files and index stayed unchanged within each case.
+
 ### Overlapping Git queries on small repositories
 
-Sap now reads `sap.include` while inspecting the source. When creating a clean worktree on a branch, it also checks for an existing registration while rechecking the source under the registration lock. Git still verifies the private index before that lock and the new worktree’s `HEAD` after registration.
+Sap `8df255b` read `sap.include` while inspecting the source. When creating a clean worktree on a branch, it also checked for an existing registration while rechecking the source under the registration lock. In these runs Git verified the private index before that lock and the new worktree’s `HEAD` after registration.
 
 Median milliseconds to create **one new branch and worktree**, including the first `git status --porcelain --untracked-files=no`:
 
