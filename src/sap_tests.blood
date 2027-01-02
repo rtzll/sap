@@ -35,7 +35,7 @@ test "recognize checkout forms and preserve explicit revisions" {
     }
     assert request(["--no-checkout", "../wt"]).is_none()
     assert request(["-b", "bad"]).is_none()
-    assert request(["-B", "danger", "../wt"]).is_none()
+    assert request(["-B", "danger", "../wt"]) is .Some(Request { path: "../wt", start: .Head, .. })
     assert request(["--", "-odd"]).is_none()
     assert sibling("/tmp/my repo", "feature/auth") == "/tmp/my repo-feature-auth"
 }

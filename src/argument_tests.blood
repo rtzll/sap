@@ -1,5 +1,24 @@
 namespace sap
 
+// Exercise the allocation-free prediction step on Git-only argument vectors.
+priv fn request(args: Vec<str>, print_path: bool = false, contents: Contents = .Clean) -> Option<Request> from { args } {
+    let form = AddForm {}
+    let i = 0u64
+    while i < args.len() {
+        let mode = git_word(mut form, args[i], i)
+        if mode is .Literal { return .None }
+        if mode is .GitValue { i += 1 }
+        i += 1
+    }
+    predict(args, form, print_path, contents)
+}
+
+priv fn split_options(move words: Vec<str>, forking: bool = false)
+    -> (Vec<str>, Vec<str>, Option<str>, bool, Contents) fails { Problem } {
+    let (args, dirs, rev, print, contents, _) = scan_options(move words, forking)?
+    (move args, move dirs, move rev, print, contents)
+}
+
 priv fn request_agrees(mut t: std.Tape) -> bool {
     let count = t.uint_span(0, 5)
     let words = [
@@ -8,20 +27,33 @@ priv fn request_agrees(mut t: std.Tape) -> bool {
     ]
     let args: Vec<str> = []
     for _ in 0..count { args.push(words[t.pick(words.len())].clone()) }
-    let index: u64 = match args.get_view(0) {
-        .Some("-b") => 2,
-        .Some("-d") | .Some("--detach") => 1,
-        _ => 0,
+    // Independent model for this alphabet: remove the option units, then
+    // interpret the remaining positional arguments in order.
+    let positionals: Vec<str> = []
+    let branch = false
+    let name = false
+    let detached = false
+    let valid = true
+    for word in args {
+        if name {
+            if word.is_empty() || word.starts_with("-") { valid = false }
+            name = false
+        } else if word == "-b" {
+            if branch { valid = false }
+            branch = true
+            name = true
+        } else if word == "-d" || word == "--detach" { detached = true }
+        else if word.starts_with("-") { valid = false }
+        else { positionals.push(word.clone()) }
     }
-    let shape = args.len() > index && args.len() <= index + 2
-        && !args[index].is_empty() && !args[index].starts_with("-")
-        && (index != 2 || (!args[1].is_empty() && !args[1].starts_with("-")))
+    let shape = valid && !name && !(branch && detached)
+        && !positionals.is_empty() && positionals.len() <= 2 && !positionals[0].is_empty()
     let expected: Option<Start> = if !shape {
         .None
-    } else if args.len() == index + 1 {
-        .Some(if index == 0 { .InferBranch } else { .Head })
+    } else if positionals.len() == 1 {
+        .Some(if branch || detached { .Head } else { .InferBranch })
     } else {
-        let rev = args[index + 1]
+        let rev = positionals[1]
         if rev.is_empty() || rev == "@" || rev.starts_with("-") || rev.starts_with(":") {
             .None
         } else if rev == "HEAD" {
@@ -30,7 +62,9 @@ priv fn request_agrees(mut t: std.Tape) -> bool {
             .Some(.Revision(rev))
         }
     }
-    match (request(args), expected) {
+    let (forwarded, _, _, print, contents, form) = scan_options(args.clone()) ?? return false
+    if forwarded != args { return false }
+    match (predict(forwarded, form, print, contents), expected) {
         (.None, .None) => true,
         (.Some(req), .Some(start)) => {
             let same = match (req.start, start) {
@@ -38,7 +72,7 @@ priv fn request_agrees(mut t: std.Tape) -> bool {
                 (.Revision(a), .Revision(b)) => a == b,
                 _ => false,
             }
-            req.path == args[index] && same
+            req.path == positionals[0] && req.detached == detached && same
         },
         _ => false,
     }
@@ -220,11 +254,18 @@ test "argument order and unrelated options keep a checkout predictable" {
                              ("-B x ../wt main", "-b x ../wt main"), ("--track -b x ../wt main", "-b x ../wt main"),
                              ("--no-track -b x ../wt", "-b x ../wt"), ("../wt --detach", "--detach ../wt"),
                              ("--lock ../wt", "../wt"), ("-q -d ../wt main", "--detach ../wt main")] {
-        assert canonical(line.split(" ")) == expected.split(" ")
+        let (args, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert args == line.split(" ")
+        let .Some(actual) = predict(args, form, false, .Clean) else { fail std.Malformed { at: 0 } }
+        assert actual.path == "../wt" && actual.detached == expected.starts_with("--detach")
+        if expected.ends_with(" main") { assert actual.start is .Revision("main") }
+        else if expected == "../wt" { assert actual.start is .InferBranch }
+        else { assert actual.start is .Head }
     }
     for line in ["-q", "--lock --quiet", "-b x -b y ../wt", "-b", "-b x -d ../wt", "--track ../wt", "-f ../wt", "--orphan ../wt",
                  "--reason why --lock ../wt", "-b x -- ../wt", "../wt -", "-bx ../wt"] {
-        assert canonical(line.split(" ")) == line.split(" ")
+        let (args, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert args == line.split(" ") && predict(args, form, false, .Clean).is_none()
     }
 }
 
@@ -233,12 +274,29 @@ test "find the destination whenever Git could create a branch" {
                  "-f ../wt", "--guess-remote ../wt topic", "--reason why --lock ../wt", "--reas why -bx ../wt",
                  "--reason=why --lock ../wt", "--no-reason ../wt", "-b -d ../wt", "-bd ../wt", "-d --no-detach ../wt",
                  "--det --no-det ../wt", "-b x -- ../wt", "-- ../wt", "-b x --end-of-options ../wt", "../wt -- main"] {
-        assert add_path(line.split(" ")) is .Some(("../wt", false, _))
+        let (args, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert form.path is .Some(i) && args[i] == "../wt" && !form.detached
     }
     for line in ["-d ../wt", "../wt main --detach", "-fd ../wt", "--det ../wt", "--no-detach -d ../wt"] {
-        assert add_path(line.split(" ")) is .Some(("../wt", true, _))
+        let (args, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert form.path is .Some(i) && args[i] == "../wt" && form.detached
     }
     for line in ["-b x", "--lock", "-b", "--reason", "--"] {
-        assert add_path(line.split(" ")).is_none()
+        let (_, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert form.path.is_none()
+    }
+}
+
+test "Git literals and option values shield Sap flags and force counts" {
+    for line in ["--end-of-options --print-path", "-- --include=cache", "--lock --reas --from ../wt",
+                 "-fb --print-path ../wt", "-B --include ../wt", "--reason --print-path --lock ../wt"] {
+        let (args, dirs, start, print, _, form) = scan_options(line.split(" "))?
+        assert args == line.split(" ") && !print && dirs.is_empty() && start.is_none()
+        assert form.path is .Some(i) && i == args.len() - 1
+    }
+    for (line, count) in [("-fbfoo ../wt", 1u64), ("-ffBdf ../wt", 2u64), ("-bf ../wt", 0u64),
+                          ("--force --no-f -qf ../wt", 1u64), ("--reas -ff --lock ../wt", 0u64)] {
+        let (_, _, _, _, _, form) = scan_options(line.split(" "))?
+        assert form.force == count && !form.detached
     }
 }

@@ -177,10 +177,9 @@ priv fn registration_lock(common: str, watcher: std.sys.SignalWatcher)
 // A moved worktree leaves a registration even when lstat sees no directory.
 // Git changes refs before checking it. Inspect the live list under our lock,
 // including locked entries, which Git does not mark as prunable.
-priv fn check_registration(common: str, args: Vec<str>)
+priv fn check_registration(common: str, path: view str, force: u64)
     needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let .Some((path, detached, force)) = add_path(args) else { return }
-    if detached || force >= 2 || !std.sys.Fs.exists("$common/worktrees")? { return }
+    if force >= 2 || !std.sys.Fs.exists("$common/worktrees")? { return }
     let dest = std.sys.Fs.resolve(path.to_owned())?
     let list = capture(git(["worktree", "list", "--porcelain", "-z"]))?
     if !list.ends_with("\0\0") { fail Problem { why: "incomplete Git worktree list" } }
@@ -201,7 +200,8 @@ priv fn check_registration(common: str, args: Vec<str>)
 
 // A delegated checkout still registers a worktree. Outside a repository,
 // preserve Git's own diagnostics and exit code.
-priv fn delegated_add(args: Vec<str>, inferred: bool, print_path: bool) -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
+priv fn delegated_add(args: Vec<str>, form: AddForm, inferred: bool, print_path: bool)
+    -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
     let common = capture(git(["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? ""
     let path = one_line(common) ?? return worktree("add", args, .Normal, "", print_path)?
     let (fd, key) = {
@@ -213,8 +213,8 @@ priv fn delegated_add(args: Vec<str>, inferred: bool, print_path: bool) -> u8 ne
         }
     }
     defer std.sys.Fs.close_quiet(move fd)
-    check_branch_destination(canonical(args), inferred)?
-    check_registration(path, args)?
+    check_branch_destination(args, form, inferred)?
+    if form.path is .Some(i) && !form.detached { check_registration(path, args[i], form.force)? }
     worktree("add", args, .Normal, key, print_path)?
 }
 
@@ -302,7 +302,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
         // Another add may have won the path after preflight. Its .git
         // belongs to the winner, so our whole stage is still disposable.
         check_destination(req.path, true, !(req.contents is .Clean))?
-        check_registration(repo.common, args)?
+        if !req.detached { check_registration(repo.common, req.path, 0)? }
         let (current, config) = if snapshot is .Some(state) {
             if std.sys.Fs.resolve(req.path.to_owned())? != dest {
                 fail Problem { why: "destination moved during fork" }

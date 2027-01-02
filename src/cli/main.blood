@@ -148,48 +148,65 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
     fail Problem { why: "$path already exists. Choose a different path with git sap new -b <branch> <path>." }
 }
 
-// Find the destination in any form Git accepts, including detached adds.
-// Without -b, Git can name a branch after the folder or a remote branch.
-priv fn add_path(args: Vec<str>) -> Option<(view str, bool, u64)> from { args } {
-    let path: Option<u64> = .None
-    let detach = false
-    let force = 0u64
-    let i = 0u64
-    while i < args.len() {
-        let word: view str = args[i]
-        if word == "--" || word == "--end-of-options" {
-            if path.is_none() && i + 1 < args.len() { path = .Some(i + 1) }
-            break
-        }
-        if word.len() < 2 || !word.starts_with("-") {
-            if path.is_none() { path = .Some(i) }
-        } else if word.starts_with("--") {
-            // Git accepts shortened long options. The last --[no-]detach wins.
-            if "--reason".starts_with(word) { i += 1 }
-            else if "--detach".starts_with(word) { detach = true }
-            else if word.len() > 5 && "--no-detach".starts_with(word) { detach = false }
-            else if "--force".starts_with(word) { force += 1 }
-            else if word.len() > 5 && "--no-force".starts_with(word) { force = 0 }
-        } else {
-            // -b and -B end a cluster such as -fb. The name can be attached.
-            for n in 1..word.len() {
-                if word.byte(n) == 'd' { detach = true }
-                if word.byte(n) == 'f' { force += 1 }
-                if word.byte(n) != 'b' && word.byte(n) != 'B' { continue }
-                if n + 1 == word.len() { i += 1 }
-                break
-            }
-        }
-        i += 1
-    }
-    .Some((args.get_view(path?)?, detach, force))
+// Indices refer to the unchanged Git arguments after stripping Sap options.
+// Even when checkout must go to Git, keep the destination and force count.
+@derive(Copy)
+priv struct AddForm {
+    path: Option<u64> = .None,
+    revision: Option<u64> = .None,
+    branch: Option<u64> = .None,
+    detached: bool = false,
+    track: bool = false,
+    force: u64 = 0,
+    predictable: bool = true,
 }
 
-priv fn check_branch_destination(args: Vec<str>, inferred: bool)
+priv fn operand(mut form: AddForm, i: u64) {
+    if form.path.is_none() { form.path = .Some(i) }
+    else if form.revision.is_none() { form.revision = .Some(i) }
+    else { form.predictable = false }
+}
+
+priv fn git_word(mut form: AddForm, word: view str, i: u64) -> ArgMode {
+    match word {
+        "--" | "--end-of-options" => { form.predictable = false; return .Literal },
+        "-b" | "-B" => {
+            if form.branch.is_some() { form.predictable = false }
+            form.branch = .Some(i + 1)
+            return .GitValue
+        },
+        "-d" | "--detach" => form.detached = true,
+        "--track" | "--no-track" => form.track = true,
+        "--lock" | "-q" | "--quiet" => {},
+        _ if word.len() < 2 || !word.starts_with("-") => operand(mut form, i),
+        _ if word.starts_with("--") => {
+            form.predictable = false
+            if "--reason".starts_with(word) { return .GitValue }
+            if "--detach".starts_with(word) { form.detached = true }
+            else if word.len() > 5 && "--no-detach".starts_with(word) { form.detached = false }
+            else if "--force".starts_with(word) { form.force += 1 }
+            else if word.len() > 5 && "--no-force".starts_with(word) { form.force = 0 }
+        },
+        _ => {
+            form.predictable = false
+            // -b and -B consume the rest of the cluster or the next word.
+            for n in 1..word.len() {
+                if word.byte(n) == 'd' { form.detached = true }
+                if word.byte(n) == 'f' { form.force += 1 }
+                if word.byte(n) != 'b' && word.byte(n) != 'B' { continue }
+                if n + 1 == word.len() { return .GitValue }
+                break
+            }
+        },
+    }
+    .Options
+}
+
+priv fn check_branch_destination(args: Vec<str>, form: AddForm, inferred: bool)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    if add_path(args) is .Some((path, detached, _)) {
-        if detached { check_traversal(path)? }
-        else { check_destination(path, inferred)? }
+    if form.path is .Some(i) {
+        if form.detached { check_traversal(args[i])? }
+        else { check_destination(args[i], inferred)? }
     }
 }
 
@@ -197,7 +214,7 @@ priv fn check_branch_destination(args: Vec<str>, inferred: bool)
 priv enum Contents { Clean, Tracked, WithUntracked }
 
 @derive(Copy)
-priv struct Request { path: view str, start: Start, print_path: bool, contents: Contents }
+priv struct Request { path: view str, start: Start, print_path: bool, contents: Contents, detached: bool }
 
 priv fn start_point(rev: str) -> Option<Start> from { rev } {
     // `@` can name a local branch even though rev-parse treats it as HEAD.
@@ -205,24 +222,26 @@ priv fn start_point(rev: str) -> Option<Start> from { rev } {
     if rev == "HEAD" { .Some(.Head) } else { .Some(.Revision(rev)) }
 }
 
-// Keep the original argument vector for Git. Only recognize forms whose
-// checkout we can predict before the destination is registered.
-priv fn request(args: Vec<str>, print_path: bool = false, contents: Contents = .Clean) -> Option<Request> from { args } {
-    let index: u64 = match args.get_view(0)? {
-        "-b" => 2,
-        "-d" | "--detach" => 1,
-        _ => 0,
+// Decide eligibility from the scan. Fork registration also depends on the
+// path being last, so it only accepts the two documented fixed forms.
+priv fn predict(args: Vec<str>, form: AddForm, print_path: bool, contents: Contents) -> Option<Request> from { args } {
+    if !form.predictable || form.branch.is_some() && form.detached || form.branch.is_none() && form.track { return .None }
+    let path = args.get_view(form.path?)?
+    if path.is_empty() || path.starts_with("-") { return .None }
+    if form.branch is .Some(i) {
+        let name = args.get_view(i)?
+        if name.is_empty() || name.starts_with("-") { return .None }
     }
-    let path = args.get_view(index)?
-    if args.len() > index + 2 || path.is_empty() || path.starts_with("-") { return .None }
-    if index == 2 && (args[1].is_empty() || args[1].starts_with("-")) { return .None }
-    let start: Start = match args.get_view(index + 1) {
-        .None if index == 0 => .InferBranch,
+    if !(contents is .Clean) {
+        let valid = args.len() == 3 && args[0] == "-b" || args.len() == 2 && (args[0] == "-d" || args[0] == "--detach")
+        if !valid || form.revision.is_some() { return .None }
+    }
+    let start: Start = match form.revision {
+        .None if form.branch.is_none() && !form.detached => .InferBranch,
         .None => .Head,
-        .Some(rev) => start_point(rev)?,
+        .Some(i) => start_point(args.get_view(i)?)?,
     }
-    if !(contents is .Clean) && (index == 0 || args.len() != index + 1) { return .None }
-    .Some(Request { path, start, print_path, contents })
+    .Some(Request { path, start, print_path, contents, detached: form.detached })
 }
 
 priv fn add_include(mut dirs: Vec<str>, move path: str) fails { Problem } {
@@ -250,8 +269,9 @@ priv fn set_from(mut start: Option<str>, move rev: str) fails { Problem } {
 priv enum ArgMode { Options, GitValue, IncludeValue, FromValue, Literal }
 
 // Strip Sap's options only where Git isn't expecting a value or literal.
-priv fn split_options(move words: Vec<str>, forking: bool = false)
-    -> (Vec<str>, Vec<str>, Option<str>, bool, Contents) fails { Problem } {
+priv fn scan_options(move words: Vec<str>, forking: bool = false)
+    -> (Vec<str>, Vec<str>, Option<str>, bool, Contents, AddForm) fails { Problem } {
+    let form = AddForm {}
     let args: Vec<str> = Vec.with_capacity(words.len())
     let dirs: Vec<str> = []
     let start: Option<str> = .None
@@ -260,12 +280,10 @@ priv fn split_options(move words: Vec<str>, forking: bool = false)
     let mode: ArgMode = .Options
     for word in move words {
         match (mode, word) {
-            (.Literal, _) => args.push(move word),
+            (.Literal, _) => { operand(mut form, args.len()); args.push(move word) },
             (.GitValue, _) => { args.push(move word); mode = .Options },
             (.IncludeValue, _) => { add_include(mut dirs, move word)?; mode = .Options },
             (.FromValue, _) => { set_from(mut start, move word)?; mode = .Options },
-            (.Options, "--") => { args.push(move word); mode = .Literal },
-            (.Options, "--reason" | "-b" | "-B") => { args.push(move word); mode = .GitValue },
             (.Options, "--include") => mode = .IncludeValue,
             (.Options, "--from") => mode = .FromValue,
             (.Options, "--print-path") => print_path = true,
@@ -273,7 +291,10 @@ priv fn split_options(move words: Vec<str>, forking: bool = false)
             (.Options, _) => {
                 if (try word.strip_prefix("--include=")) is .Ok(dir) { add_include(mut dirs, move dir)? }
                 else if (try word.strip_prefix("--from=")) is .Ok(rev) { set_from(mut start, move rev)? }
-                else { args.push(move word) }
+                else {
+                    mode = git_word(mut form, word, args.len())
+                    args.push(move word)
+                }
             },
         }
     }
@@ -283,7 +304,7 @@ priv fn split_options(move words: Vec<str>, forking: bool = false)
     if start.is_some() && (args.len() != 2 || args[0] != "-b") {
         fail Problem { why: "use --from with -b and no path. Try git sap new -b <branch> --from <start-point>." }
     }
-    (args, dirs, start, print_path, contents)
+    (args, dirs, start, print_path, contents, form)
 }
 
 priv const WARM_USAGE: str = "usage: git sap warm <branch> [--slots <n>] | git sap cool"
@@ -362,42 +383,8 @@ priv fn run() -> u8 needs { Checkout }
     }
 }
 
-// Reduce the orders and options that don't change which files Git checks out
-// to the forms request() knows. Git still receives the original arguments.
-priv fn canonical(args: Vec<str>) -> Vec<str> {
-    let branch: Option<str> = .None
-    let detach = false
-    let track = false
-    let rest: Vec<str> = []
-    let i = 0u64
-    while i < args.len() {
-        match args.get_view(i) ?? "" {
-            "-b" | "-B" => {
-                i += 1
-                if branch.is_some() || i == args.len() { return args.clone() }
-                branch = .Some(args[i].clone())
-            },
-            "-d" | "--detach" => detach = true,
-            "--track" | "--no-track" => track = true,
-            "--lock" | "-q" | "--quiet" => {},
-            word => {
-                if word.starts_with("-") { return args.clone() }
-                rest.push(word.to_owned())
-            },
-        }
-        i += 1
-    }
-    if rest.is_empty() { return args.clone() }
-    if branch.is_some() && detach || branch.is_none() && track { return args.clone() }
-    let out: Vec<str> = []
-    if branch is .Some(name) { out.push("-b"); out.push(name.clone()) }
-    if detach { out.push("--detach") }
-    out.append_move(move rest)
-    out
-}
-
 priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout } fails { std.sys.IoError, Problem } {
-    let (args, dirs, start, print_path, contents) = split_options(move words, forking)?
+    let (args, dirs, start, print_path, contents, form) = scan_options(move words, forking)?
     if args.is_empty() {
         std.sys.Stdio.eprintln(HELP)
         return 129
@@ -412,18 +399,18 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
     if inferred {
         let (path, info) = shortcut(args[1], start, forking)?
         found = move info
+        operand(mut form, args.len())
         args.push(move path)
-        if move start is .Some(rev) { args.push(move rev) }
+        if move start is .Some(rev) { operand(mut form, args.len()); args.push(move rev) }
     }
-    let form = if forking { args.clone() } else { canonical(args) }
-    let req = request(form, print_path, contents)
+    let req = predict(args, form, print_path, contents)
     if forking {
         let .Some(predicted) = req else {
             fail Problem { why: "fork needs -b <new-branch> [<path>] or --detach <path>, with no start point" }
         }
         check_destination(predicted.path, true, true)?
     } else {
-        check_branch_destination(form, inferred)?
+        check_branch_destination(args, form, inferred)?
     }
     if inferred && !print_path { std.sys.Stdio.eprintln("sap: ${args[2]}") }
     let dest = if print_path {
@@ -436,12 +423,12 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         }
         path
     } else { "" }
-    let code = checkout(req, args, dirs, move found, timings, inferred, print_path)?
+    let code = checkout(req, args, form, dirs, move found, timings, inferred, print_path)?
     if code == 0 && print_path { std.sys.Stdio.write_out("$dest\n")? }
     code
 }
 
-priv fn checkout(req: Option<Request>, args: Vec<str>, dirs: Vec<str>, move found: Discovery,
+priv fn checkout(req: Option<Request>, args: Vec<str>, form: AddForm, dirs: Vec<str>, move found: Discovery,
                  timings: Timer, inferred: bool, print_path: bool) -> u8
     needs { Checkout } fails { Problem, std.sys.IoError } {
     if enabled("SAP_NO_CLONE") {
@@ -457,7 +444,7 @@ priv fn checkout(req: Option<Request>, args: Vec<str>, dirs: Vec<str>, move foun
     } else {
         trace("git worktree add (unsupported options or revision)")
     }
-    delegated_add(args, inferred, print_path)?
+    delegated_add(args, form, inferred, print_path)?
 }
 
 pub fn main() -> u8 {
