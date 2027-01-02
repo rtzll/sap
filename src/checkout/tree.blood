@@ -1,0 +1,99 @@
+namespace sap
+
+// Sorted index paths already put a directory at the position of "name/".
+// Consume one contiguous range per directory. Bound recursion even when
+// the input is a malformed index with thousands of tiny path components.
+priv fn hash_directory(entries: Vec<Entry>, data: [u8], width: u64, prefix: view str,
+                       depth: u64, mut next: u64) -> Option<Vec<u8>> {
+    if depth > 64 { return .None }
+    let body = std.bytes.Bytes.new()
+    while next < entries.len() {
+        let path: view str = entries[next].path
+        if !path.starts_with(prefix) { break }
+        let name: view str = path[prefix.len()..path.len()]
+        if (try name.find("/")) is .Ok(slash) {
+            let child = hash_directory(entries, data, width, path[..prefix.len() + slash + 1], depth + 1, mut next)?
+            body.push_str("40000 ")
+            body.push_str(name[..slash])
+            body.push_byte(0)
+            body.push_bytes(child)
+        } else {
+            body.push_str(match entries[next].kind {
+                .Regular(0o777) => "100755 ",
+                .Regular(_) => "100644 ",
+                .Symlink => "120000 ",
+            })
+            body.push_str(name)
+            body.push_byte(0)
+            body.push_bytes(object_id(entries[next], data, width))
+            next += 1
+        }
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_str("tree ")
+    header.push_u64(body.len())
+    header.push_byte(0)
+    let result: Vec<u8> = Vec.with_capacity(width)
+    if width == 20 {
+        let hash = std.crypto.Sha1.new()
+        hash.update(header)
+        hash.update(body)
+        result.push_bytes(hash.finish())
+    } else {
+        let hash = std.crypto.Sha256.new()
+        hash.update(header)
+        hash.update(body)
+        result.push_bytes(hash.finish())
+    }
+    .Some(move result)
+}
+
+// The source is only a candidate inventory. Never trust its cached TREE,
+// stat data, flags or filesystem monitor state. Retain only the entry bytes
+// a fresh read-tree would supply, with no extensions and a new checksum.
+priv fn clean_index(move raw: Vec<u8>, tree: str) -> Option<(std.bytes.Bytes, Vec<Entry>)> {
+    if tree.len() != 40 && tree.len() != 64 { return .None }
+    let width = tree.len() / 2
+    let entries = inventory(raw, width) ?? return .None
+    let end = raw.len() - width
+    let valid = if width == 20 {
+        let hash = std.crypto.Sha1.new()
+        hash.update(raw[..end])
+        std.bytes.eq(hash.finish(), raw[end..])
+    } else { std.bytes.eq(std.crypto.sha256(raw[..end]), raw[end..]) }
+    if !valid { return .None }
+    let stop = 12u64
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if i > 0 && !(std.bytes.cmp(entries[i - 1].path, e.path) is .Less) { return .None }
+        let nul = e.offset + 42 + width + e.path.len()
+        stop = e.offset + ((nul - e.offset) / 8 + 1) * 8
+        for j in nul..stop { if raw[j] != 0 { return .None } }
+    }
+    // Unknown or mandatory extensions (in particular link and sdir)
+    // send the entire request back through the usual private read-tree.
+    if stop < end && (end - stop < 8 || !std.bytes.eq(raw[stop..stop + 4], "TREE")
+        || std.bytes.load_u32_be(raw, stop + 4).to_u64() != end - stop - 8) { return .None }
+    let next = 0u64
+    let digest = hash_directory(entries, raw, width, "", 0, mut next)?
+    if next != entries.len() || std.enc.hex_str(digest) != tree { return .None }
+    let index = std.bytes.Bytes.from_vec(move raw)
+    index.truncate(stop + width)
+    let zero: [u8; 24] = [0; 24]
+    for e in entries {
+        index.copy_from_slice(e.offset, zero, 0, 24)
+        index.copy_from_slice(e.offset + 28, zero, 0, 12)
+    }
+    index_trailer(mut index, width, false)
+    .Some((move index, move entries))
+}
+
+priv fn donor_index(repo: Repo) -> Option<(std.bytes.Bytes, Vec<Entry>)> needs { std.sys.Fs } {
+    let tree = repo.tree?
+    let path = "${repo.admin}/index"
+    if std.sys.Fs.exists("$path.lock") ?? true { return .None }
+    // Dropping TREE slows subsequent status calls on large indexes.
+    // Keep Git's cached subtrees there, and bound speculative work.
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 128 * 1024) ?? return .None
+    clean_index(raw.into_vec(), tree)
+}

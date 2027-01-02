@@ -228,10 +228,10 @@ priv fn check_post_checkout(hooks: str, dest: str) needs { std.sys.Fs, Darwin } 
     fail Problem { why: "post-checkout hook" }
 }
 
-priv fn inspect_source(start: Start) -> (Repo, str)
+priv fn inspect_source(start: Start, tree_at: str = "") -> (Repo, str)
     needs { std.sys.Process, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     all {
-        inspect(".", start)?,
+        inspect(".", start, tree_at)?,
         capture(git([
             "config", "--null", "--get-regexp", "--show-origin",
             "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",
@@ -252,13 +252,15 @@ priv fn check_source(repo: Repo, config: str, mut approved: Vec<str>, dest: str 
     move warming
 }
 
-priv fn source(start: Start = .Head) -> (Repo, Warming)
+priv fn source(start: Start = .Head, probe_tree: bool = false) -> (Repo, Warming)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks, Darwin } fails { Problem, std.sys.IoError } {
     // GIT_CONFIG redirects `git config` alone, hiding settings from this probe.
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_ATTR_SOURCE", "GIT_CONFIG"] {
         if std.sys.Env.var_bytes(name).is_some() { fail Problem { why: "$name is set" } }
     }
-    let (repo, config) = inspect_source(start)?
+    let probe = probe_tree && !(start is .Revision(_)) && !enabled("SAP_NO_INDEX_REUSE")
+        && std.sys.Env.var_bytes("GIT_REPLACE_REF_BASE").is_none()
+    let (repo, config) = inspect_source(start, if probe { "HEAD" } else { "" })?
     let approved: Vec<str> = []
     let warming = check_source(repo, config, mut approved)?
     repo.identities = move approved

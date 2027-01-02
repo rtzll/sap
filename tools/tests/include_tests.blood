@@ -57,7 +57,7 @@ test "explicit paths reuse discovery and still inspect the source before registr
         r.env.insert("INSPECTIONS", log.clone())
         let out = intercept(r, tmp.path(), r#"case " $* " in
     *" -C . rev-parse "*) echo inspect >>"$INSPECTIONS" ;;
-    *" read-tree "*) echo prepare >>"$INSPECTIONS" ;;
+    *" check-attr "*) echo prepare >>"$INSPECTIONS" ;;
     *" worktree add "*) echo register >>"$INSPECTIONS" ;;
 esac"#, ["new", "-b", "trial", "../wt"])?
         assert out.status is .Code { code: 0 } && out.stderr.contains("sap: APFS:")

@@ -139,7 +139,7 @@ test "a branch matching the folder appears after preflight" {
             put("${r.dir}/cache/data", "built")?
             r.env.insert("SOURCE", r.dir.clone())
             let body = r#"case " $* " in
-    *" read-tree "*) "$REAL_GIT" -C "$SOURCE" branch topic HEAD~1 ;;
+    *" check-attr "*) "$REAL_GIT" -C "$SOURCE" branch topic HEAD~1 ;;
 esac"#
             let args: Vec<str> = ["new", "../topic"]
             if include { args.append_move(["--include", "cache"]) }

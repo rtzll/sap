@@ -37,6 +37,11 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
     data.resize_u8(data.len() + width, 0)
     let entries = inventory(data, width) ?? return false
     if entries.len() != count { return false }
+    let next = 0u64
+    let tree = hash_directory(entries, data, width, "", 0, mut next) ?? return false
+    let hex = std.enc.hex_str(tree)
+    let (clean, _) = clean_index(written.into_vec(), hex) ?? return false
+    if !std.bytes.eq(clean.view_of()[..data.len() - width], data[..data.len() - width]) { return false }
     for i in 0..count {
         let (path, mode, start, oid) = expected[i]
         if entries[i].path != path || entries[i].offset != start { return false }
@@ -65,7 +70,31 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
         7 => { data[name] = '/' },
         _ => data.resize_u8(t.pick(data.len()), 0),
     }
-    (try inventory(data, width)).is_err()
+    (try inventory(data, width)).is_err() && clean_index(move data, hex).is_none()
+}
+
+test "index trees match git write-tree across directory sort boundaries" {
+    for (oid, tree) in [
+        ("c1b0730e0133447badcfd47fd144e254807b06e1", "ddf9060c7d58b61c4553a154b3d7816f5ec6e88a"),
+        ("4b6cea43da6e13c24f191bcb97b51a58781d1ccdd8281d96291a2582f5177b78",
+         "599e1bd5d7f62b37ce2d57f64e7a80b8b7e8e1ecb66242bd649234e7b87d883f"),
+    ] {
+        let info = "100644 $oid 0\ta-b\0100755 $oid 0\ta/b/x\0120000 $oid 0\ta/y\0100644 $oid 0\ta0\0"
+        let width = oid.len() / 2
+        let .Some(index) = build_v2_index(info, width) else { assert false; return }
+        let raw = index.into_vec()
+        assert clean_index(raw.clone(), tree).is_some()
+        assert clean_index(raw.clone(), oid).is_none()
+        raw[12] = 1
+        assert clean_index(raw.clone(), tree).is_none()
+        let changed = std.bytes.Bytes.from_vec(move raw)
+        index_trailer(mut changed, width, false)
+        let .Some((fresh, _)) = clean_index(changed.into_vec(), tree) else { assert false; return }
+        assert fresh.view_of()[12] == 0
+        let deep = "100644 $oid 0\t${std.text.repeat("d/", 100)}x\0"
+        let .Some(nested) = build_v2_index(deep, width) else { assert false; return }
+        assert clean_index(nested.into_vec(), tree).is_none()
+    }
 }
 
 test "v2 entries round trip and reject damaged fields" {

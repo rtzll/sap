@@ -397,7 +397,7 @@ test "interrupt before registration removes the private stage" {
         let tmp = std.r#test.TempDir.with_prefix("sap-interrupt-")?
         defer tmp.close()?
         let r = seed(tmp.path())?
-        let out = intercept(r, tmp.path(), r#"case " $* " in *" read-tree "*) kill -TERM "$PPID" ;; esac"#)?
+        let out = intercept(r, tmp.path(), r#"case " $* " in *" check-attr "*) kill -TERM "$PPID" ;; esac"#)?
         assert out.status is .Code { code: 143 }
         assert !std.sys.Fs.exists(tmp.join("wt")?)?
         assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()

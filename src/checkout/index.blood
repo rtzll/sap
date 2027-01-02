@@ -1,7 +1,7 @@
 namespace sap
 
-// Only parse a private v2 index. Git owns the source index and supplies
-// the paths, modes, object IDs and ordering used to build the private one.
+// The private v2 index and candidate source inventory share this decoder.
+// Source entries additionally need a checksum, ordering and tree check.
 // Format: https://git-scm.com/docs/gitformat-index
 @derive(Copy)
 priv enum EntryKind { Regular(u16), Symlink }

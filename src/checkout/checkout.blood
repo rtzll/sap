@@ -171,15 +171,20 @@ priv enum Preparation { Normal, WithIncludes }
 
 // Keep the verified inventory and Git response available to callers without
 // re-reading the index or running check-attr a second time.
-priv struct Prepared { counts: Counts, entries: Vec<Entry>, attrs: str }
+priv struct Prepared { counts: Counts, entries: Vec<Entry>, attrs: str, reused: bool }
 
 priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut timings: Timer,
-                purpose: Preparation, other_tip: bool)
+                purpose: Preparation, other_tip: bool, reuse: bool = false)
     -> Prepared needs { Checkout }
     fails { Problem, std.sys.IoError, Cancelled } {
     std.sys.Fs.create_dir(stage.tree)?
     let mask = std.sys.Fs.stat(stage.tree)?.mode & 0o777
-    let donor = if other_tip && (std.sys.Fs.exists("${repo.common}/worktrees") ?? false) {
+    let candidate: Option<(std.bytes.Bytes, Vec<Entry>)> = if reuse { donor_index(repo) } else { .None }
+    let reused = candidate.is_some()
+    let donor = if reused {
+        trace("verified source index")
+        repo.root.clone()
+    } else if other_tip && (std.sys.Fs.exists("${repo.common}/worktrees") ?? false) {
         let (_, root) = all {
             capture(staged(stage, ["read-tree", repo.commit.clone()]))?,
             donor_root(repo) ?? repo.root.clone(),
@@ -190,9 +195,15 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         repo.root.clone()
     }
     mark(mut timings, "read-tree")
-    let index = std.bytes.Bytes.from_vec(std.sys.Fs.read(stage.index)?)
     let width = repo.commit.len() / 2
-    let entries = inventory(index, width)?
+    let (index, entries) = if move candidate is .Some((clean, paths)) {
+        std.sys.Fs.write_atomic(stage.index, clean)?
+        (move clean, move paths)
+    } else {
+        let fresh = std.bytes.Bytes.from_vec(std.sys.Fs.read(stage.index)?)
+        let paths = inventory(fresh, width)?
+        (move fresh, move paths)
+    }
     mark(mut timings, "inventory")
     let attrs = attributes(stage, entries)?
     let policy = conversions(attrs)?
@@ -255,5 +266,5 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         if job.method is .Directory { bulk += 1 }
     }
     let counts = Counts { shared: count, total: entries.len(), bulk }
-    Prepared { counts, entries: move entries, attrs: move attrs }
+    Prepared { counts, entries: move entries, attrs: move attrs, reused }
 }

@@ -100,7 +100,7 @@ priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Dis
         let check = fork { check_new_branch(branch, forking)? }
         let info = match revision {
             .Some(rev) => if start_point(rev) is .Some(start) { discover(start) } else { Discovery.Pending },
-            .None => discover(.Head),
+            .None => discover(.Head, !forking),
         }
         std.tasks.Task.join(move check)?
         info
@@ -475,7 +475,7 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
             if move start is .Some(rev) { operand(mut form, args.len()); args.push(move rev) }
             move discovery
         } else if defaults && predict(args, form, print_path, contents) is .Some(r) {
-            discover(r.start)
+            discover(r.start, !forking)
         } else { Discovery.Pending }
         let paths = std.tasks.Task.join(move saved)?
         if defaults { dirs = move paths }

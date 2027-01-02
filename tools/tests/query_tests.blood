@@ -299,6 +299,7 @@ test "a replacement after read-tree invalidates an ordinary checkout" {
         let tmp = std.r#test.TempDir.with_prefix("sap-replace-tree-")?
         defer tmp.close()?
         let r = seed(tmp.path())?
+        r.env.insert("SAP_NO_INDEX_REUSE", "1")
         let old = r.rev()?
         put("${r.dir}/file", "two\n")?
         r.commit()?
