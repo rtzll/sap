@@ -109,6 +109,8 @@ To see how many files Sap cloned or why it used Git, run `SAP_TRACE=1 git sap ne
 
 ## Including ignored directories
 
+Save defaults with `git config --local --add sap.include target`. Sap reads direct entries from the shared repository config, ignoring system, global, included, worktree-specific and command-line values. Repeating the same directory is harmless. Sap checks the saved list again before registration. Like explicit includes, defaults require sharing: a missing build or a checkout that would otherwise fall back to Git stops the command. Use `--no-include` to skip defaults, pass `--include` to replace the entire list once, or clear it with `git config --local --unset-all sap.include`.
+
 ```sh
 git sap new -b fix/ui ../ui origin/main --include node_modules
 git sap new --detach ../scratch --include web/node_modules --include api/node_modules

@@ -1,5 +1,82 @@
 namespace tools
 
+test "saved includes use only direct local entries and explicit paths replace them" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let extra = tmp.join("extra")?
+        put(extra, "[sap]\n include = missing\n")?
+        r.env.insert("GIT_CONFIG_GLOBAL", extra.clone())
+        let _ = r.git(["config", "--local", "include.path", extra.clone()])?
+        for dir in ["cache", "dir/cache", "other/cache"] {
+            std.sys.Fs.make_dir_all("${r.dir}/$dir")?
+            put("${r.dir}/$dir/data", dir)?
+        }
+        for dir in ["./cache/", "cache", "dir/cache"] {
+            let _ = r.git(["config", "--local", "--add", "sap.include", dir.clone()])?
+        }
+        let _ = r.at("${r.dir}/dir").git(["-c", "sap.include=missing", "sap", "new", "-d", "../../first"])?
+        let first = tmp.join("first")?
+        assert text("$first/cache/data")? == "cache"
+        assert text("$first/dir/cache/data")? == "dir/cache"
+        assert !std.sys.Fs.exists("$first/other")?
+        put("$first/cache/data", "linked")?
+        let _ = r.at(first).git(["sap", "fork", "-b", "second"])?
+        assert text("$first-second/cache/data")? == "linked"
+        let _ = r.native(["-d", "../override", "--include", "other/cache"])?
+        assert text(tmp.join("override/other/cache/data")?)? == "other/cache"
+        assert !std.sys.Fs.exists(tmp.join("override/cache")?)?
+        let _ = r.git(["sap", "fork", "--no-include", "-b", "skip"])?
+        assert !std.sys.Fs.exists("${r.dir}-skip/cache")?
+        assert r.reject(["sap", "new", "-b", "bad", "--include", "cache", "--no-include"])?.contains("choose")
+    }
+}
+
+test "saved includes tolerate Git tracing and keep Git diagnostics outside repositories" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-trace-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let outside = execute(r.at(tmp.path()).command("git", ["sap", "new", "outside"]), true)?
+        assert outside.status is .Code { code: 128 } && outside.stderr.contains("not a git repository")
+        r.env.insert("GIT_TRACE", "1")
+        let _ = r.git(["sap", "new", "-d", "../plain"])?
+        std.sys.Fs.create_dir("${r.dir}/cache")?
+        let _ = r.git(["config", "--local", "sap.include", "cache"])?
+        let _ = r.git(["sap", "new", "-d", "../saved"])?
+        assert std.sys.Fs.exists(tmp.join("saved/cache")?)?
+        r.env.insert("SAP_NO_CLONE", "1")
+        assert r.reject(["sap", "new", "-d", "../fail"])?.contains("local sap.include (use --no-include")
+        let _ = r.git(["sap", "new", "--no-include", "-d", "../bypass"])?
+    }
+}
+
+test "saved includes fail closed on invalid or revoked defaults before registration" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-invalid-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        std.sys.Fs.create_dir("${r.dir}/cache")?
+        for path in ["", "../outside", "missing", ".git", "dir"] {
+            let _ = r.git(["config", "--local", "sap.include", path.clone()])?
+            let _ = r.reject(["sap", "new", "-b", "bad"])?
+            assert r.git(["branch", "--list", "bad"])?.is_empty()
+        }
+        let _ = r.git(["config", "--local", "sap.include", "cache"])?
+        let _ = r.git(["config", "--local", "--add", "sap.include", "cache/nested"])?
+        assert r.reject(["sap", "fork", "-b", "bad"])?.contains("overlapping")
+        let _ = r.native(["--no-include", "-d", "../skip"])?
+        let _ = r.git(["config", "--local", "--replace-all", "sap.include", "cache"])?
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" ls-files -z -- "*) "$REAL_GIT" config --local --unset-all sap.include ;;
+esac"#, ["new", "-b", "bad"])?
+        assert out.status is .Code { code: 1 } && out.stderr.contains("sap.include changed")
+        assert r.git(["branch", "--list", "bad"])?.is_empty()
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
 test "include clones just the requested ignored directories from the worktree root" {
     provide { std.sys.Host, std.os.Libc, Darwin } {
         let tmp = std.r#test.TempDir.with_prefix("sap-include-")?

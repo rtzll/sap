@@ -38,6 +38,8 @@ falls back to a clean checkout.
 
 --include clones an ignored directory from the current worktree as-is.
 Use literal paths from the repository root. Repeat for more directories.
+Save defaults with git config --local --add sap.include target.
+Explicit --include paths replace defaults; --no-include skips them.
 Both worktrees must ignore it. Sap stops if it cannot include everything.
 Check for secrets and stale dependencies before copying.
 
@@ -152,6 +154,7 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
 // Even when checkout must go to Git, keep the destination and force count.
 @derive(Copy)
 priv struct AddForm {
+    no_include: bool = false,
     path: Option<u64> = .None,
     revision: Option<u64> = .None,
     branch: Option<u64> = .None,
@@ -214,7 +217,10 @@ priv fn check_branch_destination(args: Vec<str>, form: AddForm, inferred: bool)
 priv enum Contents { Clean, Tracked, WithUntracked }
 
 @derive(Copy)
-priv struct Request { path: view str, start: Start, print_path: bool, contents: Contents, detached: bool }
+priv struct Request {
+    path: view str, start: Start, print_path: bool, contents: Contents, detached: bool,
+    saved_includes: bool = false,
+}
 
 priv fn start_point(rev: str) -> Option<Start> from { rev } {
     // `@` can name a local branch even though rev-parse treats it as HEAD.
@@ -244,7 +250,35 @@ priv fn predict(args: Vec<str>, form: AddForm, print_path: bool, contents: Conte
     .Some(Request { path, start, print_path, contents, detached: form.detached })
 }
 
-priv fn add_include(mut dirs: Vec<str>, move path: str) fails { Problem } {
+// Only direct entries in the shared repository config can opt into copying
+// ignored files. Never pick up defaults from another file or `git -c`.
+priv fn saved_includes() -> Vec<str> needs { std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError } {
+    // --show-scope works outside repositories too, preserving Git's own
+    // worktree diagnostics there. GIT_CONFIG redirects only `git config`.
+    let cmd = git(["config", "--show-scope", "--no-includes", "--null", "--get-all", "sap.include"])
+    if std.sys.Env.var_bytes("GIT_CONFIG").is_some() {
+        cmd.env = .Some(["$key=$value" for (key, value) in std.sys.Env.vars() if key != "GIT_CONFIG"])
+    }
+    let result = output(cmd)?
+    if result.status is .Code { code: 1 } && result.stdout.is_empty() { return [] }
+    if !(result.status is .Code { code: 0 }) {
+        fail Problem { why: "cannot read local sap.include: ${decode_lossy(move result.stderr).trim()}" }
+    }
+    let records = result.stdout.into_str() ?? fail Problem { why: "sap.include must be UTF-8" }
+    let paths = records.strip_suffix("\0") ?? fail Problem { why: "incomplete sap.include setting" }
+    let dirs: Vec<str> = []
+    let fields = paths.split_views("\0")
+    if fields.len() % 2 != 0 { fail Problem { why: "incomplete sap.include setting" } }
+    for i in 0..fields.len() / 2 {
+        if fields[i * 2] != "local" { continue }
+        add_include(mut dirs, fields[i * 2 + 1].to_owned(), true) catch {
+            Problem { why } => fail Problem { why: "local sap.include: $why" },
+        }
+    }
+    move dirs
+}
+
+priv fn add_include(mut dirs: Vec<str>, move path: str, saved: bool = false) fails { Problem } {
     let dir = path.strip_suffix("/") ?? move path
     // Shell completion often adds "./". It names the same directory.
     while (try dir.strip_prefix("./")) is .Ok(rest) { dir = move rest }
@@ -252,6 +286,7 @@ priv fn add_include(mut dirs: Vec<str>, move path: str) fails { Problem } {
         fail Problem { why: "--include needs a literal repository-relative directory: '$dir'" }
     }
     for other in dirs {
+        if saved && dir == other { return }
         if dir == other || dir.starts_with("$other/") || other.starts_with("$dir/") {
             fail Problem { why: "overlapping --include directories: $dir and $other" }
         }
@@ -285,6 +320,7 @@ priv fn scan_options(move words: Vec<str>, forking: bool = false)
             (.IncludeValue, _) => { add_include(mut dirs, move word)?; mode = .Options },
             (.FromValue, _) => { set_from(mut start, move word)?; mode = .Options },
             (.Options, "--include") => mode = .IncludeValue,
+            (.Options, "--no-include") => form.no_include = true,
             (.Options, "--from") => mode = .FromValue,
             (.Options, "--print-path") => print_path = true,
             (.Options, "--untracked") if forking => contents = .WithUntracked,
@@ -299,6 +335,7 @@ priv fn scan_options(move words: Vec<str>, forking: bool = false)
         }
     }
     if mode is .IncludeValue { fail Problem { why: "--include needs an ignored directory" } }
+    if form.no_include && !dirs.is_empty() { fail Problem { why: "choose --include or --no-include" } }
     if mode is .FromValue { fail Problem { why: "--from needs a start point" } }
     if forking && start.is_some() { fail Problem { why: "fork starts at HEAD; omit --from" } }
     if start.is_some() && (args.len() != 2 || args[0] != "-b") {
@@ -403,7 +440,13 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         args.push(move path)
         if move start is .Some(rev) { operand(mut form, args.len()); args.push(move rev) }
     }
+    let defaults = dirs.is_empty() && !form.no_include
+    if defaults { dirs = saved_includes()? }
     let req = predict(args, form, print_path, contents)
+    if req is .Some(r) && defaults && !dirs.is_empty() {
+        req = .Some(Request { saved_includes: true, ..r })
+        trace("using local sap.include (use --no-include to skip)")
+    }
     if forking {
         let .Some(predicted) = req else {
             fail Problem { why: "fork needs -b <new-branch> [<path>] or --detach <path>, with no start point" }
@@ -423,7 +466,11 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         }
         path
     } else { "" }
-    let code = checkout(req, args, form, dirs, move found, timings, inferred, print_path)?
+    let code = checkout(req, args, form, dirs, move found, timings, inferred, print_path) catch {
+        Problem { why } if defaults && !dirs.is_empty() =>
+            fail Problem { why: "local sap.include (use --no-include to skip): $why" },
+        _ => ?,
+    }
     if code == 0 && print_path { std.sys.Stdio.write_out("$dest\n")? }
     code
 }

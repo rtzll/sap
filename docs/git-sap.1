@@ -129,6 +129,17 @@ Both worktrees must ignore each directory.
 Finish builds first and check for secrets, stale dependencies and
 embedded absolute paths.
 Sap stops if it cannot include everything.
+Save a default with
+.Dl git config --local --add sap.include target
+Repeat for more directories.
+Only direct entries in the shared repository config apply.
+Explicit paths replace the saved list for this invocation.
+Clear the list with
+.Dl git config --local --unset-all sap.include
+.It Fl Fl no-include
+Skip saved directories for this checkout.
+Cannot be combined with
+.Fl Fl include .
 .It Fl Fl print-path
 For the checkout forms above, reserve standard output for one absolute
 path followed by a newline after success.

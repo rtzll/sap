@@ -36,8 +36,8 @@ _git_sap() {
         return 0
     else
         case $action in
-            new|add) candidates='-b --detach --from --include --print-path -h' ;;
-            fork) candidates='-b --detach --untracked --include --print-path -h' ;;
+            new|add) candidates='-b --detach --from --include --no-include --print-path -h' ;;
+            fork) candidates='-b --detach --untracked --include --no-include --print-path -h' ;;
             list) candidates='--porcelain -z --verbose' ;;
             remove) candidates='--force' ;;
             *) return 0 ;;

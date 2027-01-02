@@ -59,6 +59,14 @@ On [ripgrep](docs/benchmark.md#reusing-a-rust-build), Cargo compiled **1 crate i
 
 Both worktrees must ignore the directory. Check for secrets, stale dependencies and absolute paths before [including a directory](docs/development.md#including-ignored-directories). Build tools decide which files they can reuse.
 
+To bring the same build along on every `new` or `fork` in this repository:
+
+```sh
+git config --local --add sap.include target
+```
+
+Repeat for more directories. Sap reads only entries directly in the repository’s shared config. Each directory must exist in the worktree you start from. Use `--no-include` to skip the saved list once, or pass `--include` to replace it for one command. Clear the list with `git config --local --unset-all sap.include`.
+
 ## Why it uses less space
 
 Git worktrees already share history. Sap uses APFS copy-on-write clones to share the disk blocks behind unchanged files, too. Edit either file and APFS stores the changed blocks separately.

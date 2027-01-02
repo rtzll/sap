@@ -319,6 +319,9 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
             fail Problem { why: "$rev moved during preparation" }
         }
         // The source index and shared ignore rules can change during copying.
+        if req.saved_includes && saved_includes()? != dirs {
+            fail Problem { why: "local sap.include changed during preparation" }
+        }
         if !dirs.is_empty() { check_include_ignored(current, stage, dirs)? }
         mark(mut timings, "revision")
         let mode = registration_mode(repo, hook)
