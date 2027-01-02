@@ -4,7 +4,7 @@ namespace sap
 // Consume one contiguous range per directory. Bound recursion even when
 // the input is a malformed index with thousands of tiny path components.
 priv fn hash_directory(entries: Vec<Entry>, data: [u8], width: u64, prefix: view str,
-                       depth: u64, mut next: u64) -> Option<Vec<u8>> {
+                       depth: u64, mut next: u64, mut trees: Vec<str>) -> Option<Vec<u8>> {
     if depth > 64 { return .None }
     let body = std.bytes.Bytes.new()
     while next < entries.len() {
@@ -12,7 +12,10 @@ priv fn hash_directory(entries: Vec<Entry>, data: [u8], width: u64, prefix: view
         if !path.starts_with(prefix) { break }
         let name: view str = path[prefix.len()..path.len()]
         if (try name.find("/")) is .Ok(slash) {
-            let child = hash_directory(entries, data, width, path[..prefix.len() + slash + 1], depth + 1, mut next)?
+            let child = hash_directory(entries, data, width, path[..prefix.len() + slash + 1],
+                                       depth + 1, mut next, mut trees)?
+            // One past the limit is enough to select Git's diff-index.
+            if trees.len() <= MAX_TREE_PROBES { trees.push(std.enc.hex_str(child)) }
             body.push_str("40000 ")
             body.push_str(name[..slash])
             body.push_byte(0)
@@ -52,6 +55,21 @@ priv fn hash_directory(entries: Vec<Entry>, data: [u8], width: u64, prefix: view
 // stat data, flags or filesystem monitor state. Retain only the entry bytes
 // a fresh read-tree would supply, with no extensions and a new checksum.
 priv fn clean_index(move raw: Vec<u8>, tree: str) -> Option<(std.bytes.Bytes, Vec<Entry>)> {
+    let trees: Vec<str> = []
+    let (entries, stop) = verified_inventory(raw, tree, mut trees)?
+    let width = tree.len() / 2
+    let index = std.bytes.Bytes.from_vec(move raw)
+    index.truncate(stop + width)
+    let zero: [u8; 24] = [0; 24]
+    for e in entries {
+        index.copy_from_slice(e.offset, zero, 0, 24)
+        index.copy_from_slice(e.offset + 28, zero, 0, 12)
+    }
+    index_trailer(mut index, width, false)
+    .Some((move index, move entries))
+}
+
+priv fn verified_inventory(raw: [u8], tree: str, mut trees: Vec<str>) -> Option<(Vec<Entry>, u64)> {
     if tree.len() != 40 && tree.len() != 64 { return .None }
     let width = tree.len() / 2
     let entries = inventory(raw, width) ?? return .None
@@ -75,17 +93,24 @@ priv fn clean_index(move raw: Vec<u8>, tree: str) -> Option<(std.bytes.Bytes, Ve
     if stop < end && (end - stop < 8 || !std.bytes.eq(raw[stop..stop + 4], "TREE")
         || std.bytes.load_u32_be(raw, stop + 4).to_u64() != end - stop - 8) { return .None }
     let next = 0u64
-    let digest = hash_directory(entries, raw, width, "", 0, mut next)?
+    let digest = hash_directory(entries, raw, width, "", 0, mut next, mut trees)?
     if next != entries.len() || std.enc.hex_str(digest) != tree { return .None }
-    let index = std.bytes.Bytes.from_vec(move raw)
-    index.truncate(stop + width)
-    let zero: [u8; 24] = [0; 24]
-    for e in entries {
-        index.copy_from_slice(e.offset, zero, 0, 24)
-        index.copy_from_slice(e.offset + 28, zero, 0, 12)
+    .Some((move entries, stop))
+}
+
+// Keep the locked rev-parse argument list short. A root hash authenticates
+// the inventory, but alone cannot prove that nested tree objects still exist.
+priv const MAX_TREE_PROBES: u64 = 64
+
+priv fn verify_written_index(repo: Repo, stage: Stage, expected: [u8]) -> Vec<str>
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(stage.index, expected.len())?
+    let trees: Vec<str> = []
+    let tree = repo.tree ?? fail Problem { why: "missing target tree" }
+    if !std.bytes.eq(data, expected) || verified_inventory(data, tree, mut trees).is_none() {
+        fail Problem { why: "private index does not match the target tree" }
     }
-    index_trailer(mut index, width, false)
-    .Some((move index, move entries))
+    move trees
 }
 
 priv fn donor_index(repo: Repo) -> Option<(std.bytes.Bytes, Vec<Entry>)> needs { std.sys.Fs } {

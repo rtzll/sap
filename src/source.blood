@@ -228,10 +228,10 @@ priv fn check_post_checkout(hooks: str, dest: str) needs { std.sys.Fs, Darwin } 
     fail Problem { why: "post-checkout hook" }
 }
 
-priv fn inspect_source(start: Start, tree_at: str = "") -> (Repo, str)
+priv fn inspect_source(start: Start, tree_at: str = "", subtrees: Vec<str> = []) -> (Repo, str)
     needs { std.sys.Process, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     all {
-        inspect(".", start, tree_at)?,
+        inspect(".", start, tree_at, subtrees)?,
         capture(git([
             "config", "--null", "--get-regexp", "--show-origin",
             "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",

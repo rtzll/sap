@@ -1,5 +1,86 @@
 namespace tools
 
+test "a fully cloned tree requires every Git subtree" {
+    provide { std.sys.Host, std.os.Libc } {
+        for format in ["sha1", "sha256"] {
+            for mode in ["normal", "missing", "replacement", "disabled"] {
+                let tmp = std.r#test.TempDir.with_prefix("sap-tree-probe-")?
+                defer tmp.close()?
+                let r = seed(tmp.path(), format)?
+                let _ = r.git(["rm", "-q", "link"])?
+                std.sys.Fs.make_dir_all("${r.dir}/dir/inner")?
+                put("${r.dir}/dir/inner/f", "one")?
+                r.commit()?
+                let old = r.rev("HEAD:dir/inner")?
+                put("${r.dir}/dir/inner/f", "two")?
+                r.commit()?
+                let id = r.rev("HEAD:dir/inner")?
+                r.env.insert("OLD", old.clone())
+                r.env.insert("TARGET", id.clone())
+                r.env.insert("OBJECT", "${r.dir}/.git/objects/${id[..2]}/${id[2..]}")
+                r.env.insert("MODE", mode.clone())
+                r.env.insert("SAP_NO_INDEX_REUSE", if mode == "disabled" { "1" } else { "0" })
+                r.env.insert("PROBE", tmp.join("probe")?)
+                let body = r#"case " $* " in
+    *" diff-index "*) touch "$PROBE.diff" ;;
+    *" read-tree "*) touch "$PROBE.read" ;;
+    *" -C . rev-parse "*" $TARGET^{tree} "*)
+        touch "$PROBE"
+        case "$MODE" in
+            missing) mv "$OBJECT" "$PROBE.obj" ;;
+            replacement) "$REAL_GIT" replace "$TARGET" "$OLD" ;;
+        esac ;;
+    *" worktree add "*)
+        if [ "$MODE" = missing ]; then
+            case " $* " in *" --no-checkout "*) exit 95 ;; *) exit 96 ;; esac
+        fi ;;
+esac"#
+                let out = intercept(r, tmp.path(), body)?
+                let direct = mode != "disabled"
+                assert out.stderr.contains("verified private index") == direct
+                assert std.sys.Fs.exists(tmp.join("probe")?)? == direct
+                assert std.sys.Fs.exists(tmp.join("probe.read")?)? != direct
+                assert std.sys.Fs.exists(tmp.join("probe.diff")?)? != direct
+                if mode == "missing" {
+                    assert out.status is .Code { code: 96 }
+                    assert !std.sys.Fs.exists(tmp.join("wt")?)?
+                } else {
+                    assert out.status is .Code { code: 0 }
+                    if mode == "replacement" { assert out.stderr.contains("replacement refs changed") }
+                    else { assert out.stderr.contains("sap: APFS:") }
+                    compare(r, tmp.join("wt")?)?
+                }
+                assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+            }
+        }
+    }
+}
+
+test "tree verification asks Git to walk the index past the subtree argument limit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-tree-limit-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["rm", "-q", "link"])?
+        for i in 1..65u64 {
+            std.sys.Fs.create_dir("${r.dir}/sub$i")?
+            put("${r.dir}/sub$i/x", "identical")?
+            // The seed supplies one additional directory.
+            if i < 63 { continue }
+            r.commit()?
+            let marker = tmp.join("compared$i")?
+            r.env.insert("MARK", marker.clone())
+            let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" diff-index "*) touch "$MARK" ;;
+esac"#, ["new", "-d", "../out$i"])?
+            assert out.status is .Code { code: 0 } && out.stderr.contains("verified source index")
+            assert out.stderr.contains("verified private index") == (i == 63)
+            assert std.sys.Fs.exists(marker)? == (i == 64)
+            assert out.stderr.contains("sap: APFS:")
+        }
+    }
+}
+
 test "tree verification reuses only a matching inventory and leaves the donor untouched" {
     provide { std.sys.Host, std.os.Libc } {
         for format in ["sha1", "sha256"] {

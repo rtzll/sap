@@ -127,7 +127,7 @@ priv struct Repo {
     identities: Vec<str> = [],
 }
 
-priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "") -> Repo
+priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "", subtrees: Vec<str> = []) -> Repo
     needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let cmd = git(["-C", dir.clone()])
     let spec = match start {
@@ -149,7 +149,9 @@ priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "") -> Repo
     // subtree can change checkout bytes without changing the root tree ID.
     // Only internal HEAD or a previously resolved commit goes before --verify.
     if !tree_at.is_empty() {
-        cmd.args.append_move(["--glob=refs/replace/*", "$tree_at^{tree}"])
+        cmd.args.push("--glob=refs/replace/*")
+        for id in subtrees { cmd.args.push("$id^{tree}") }
+        cmd.args.push("$tree_at^{tree}")
     }
     cmd.args.append_move(["--verify", "--end-of-options", move spec])
     let result = output(cmd)?
@@ -159,21 +161,26 @@ priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "") -> Repo
     let quiet = result.stderr.is_empty()
     let info = captured(move result, start is .Revision(_))?
     let fields = info.split_views("\n")
-    let last = if tree_at.is_empty() { 4u64 } else { 5u64 }
-    if last == 5 && fields.len() > 7 {
+    let last = if tree_at.is_empty() { 4u64 } else { 5 + subtrees.len() }
+    if !tree_at.is_empty() && fields.len() > last + 2 {
         // Extra lines may also come from a path containing a newline.
         // Parse the ordinary response with its own strict length check.
         return inspect(dir, start)?
     }
     if fields.len() != last + 2 || !fields[last + 1].is_empty() || fields[0].is_empty()
         || !fields[1].starts_with("/") || !fields[2].starts_with("/") || !fields[3].starts_with("/")
-        || (fields[last].len() != 40 && fields[last].len() != 64) || fields[4].len() != fields[last].len() {
+        || (fields[last].len() != 40 && fields[last].len() != 64) {
         fail Problem { why: "unsupported repository layout" }
+    }
+    for i in 0..subtrees.len() {
+        if fields[4 + i] != subtrees[i] { fail Problem { why: "missing or changed Git subtree" } }
     }
     Repo {
         hooks: std.path.join(dir, fields[0].to_owned()), root: fields[1].to_owned(),
         admin: fields[2].to_owned(), common: fields[3].to_owned(), commit: fields[last].to_owned(),
-        tree: if last == 5 && quiet { .Some(fields[4].to_owned()) } else { .None },
+        tree: if !tree_at.is_empty() && quiet && fields[last - 1].len() == fields[last].len() {
+            .Some(fields[last - 1].to_owned())
+        } else { .None },
     }
 }
 

@@ -38,7 +38,8 @@ priv fn index_agrees(mut t: std.Tape) -> bool {
     let entries = inventory(data, width) ?? return false
     if entries.len() != count { return false }
     let next = 0u64
-    let tree = hash_directory(entries, data, width, "", 0, mut next) ?? return false
+    let trees: Vec<str> = []
+    let tree = hash_directory(entries, data, width, "", 0, mut next, mut trees) ?? return false
     let hex = std.enc.hex_str(tree)
     let (clean, _) = clean_index(written.into_vec(), hex) ?? return false
     if !std.bytes.eq(clean.view_of()[..data.len() - width], data[..data.len() - width]) { return false }
@@ -91,6 +92,23 @@ test "index trees match git write-tree across directory sort boundaries" {
         index_trailer(mut changed, width, false)
         let .Some((fresh, _)) = clean_index(changed.into_vec(), tree) else { assert false; return }
         assert fresh.view_of()[12] == 0
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            let repo = Repo { root: "/r", admin: "/r/.git", common: "/r/.git", commit: "", hooks: "",
+                              tree: .Some(tree.clone()) }
+            std.sys.Fs.make_dir_all(repo.admin)?
+            let stage = scratch(repo)?
+            std.sys.Fs.write_atomic(stage.index, fresh)?
+            assert verify_written_index(repo, stage, fresh)?.len() == 2
+            let bad = fresh.view_of().to_vec()
+            bad[12] = 1
+            std.sys.Fs.write_atomic(stage.index, bad)?
+            let corrupt: Option<Vec<str>> = try verify_written_index(repo, stage, fresh)
+            assert corrupt.is_none()
+            bad.push(0)
+            std.sys.Fs.write_atomic(stage.index, bad)?
+            let longer: Option<Vec<str>> = try verify_written_index(repo, stage, fresh)
+            assert longer.is_none()
+        }
         let deep = "100644 $oid 0\t${std.text.repeat("d/", 100)}x\0"
         let .Some(nested) = build_v2_index(deep, width) else { assert false; return }
         assert clean_index(nested.into_vec(), tree).is_none()

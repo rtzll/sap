@@ -171,7 +171,7 @@ priv enum Preparation { Normal, WithIncludes }
 
 // Keep the verified inventory and Git response available to callers without
 // re-reading the index or running check-attr a second time.
-priv struct Prepared { counts: Counts, entries: Vec<Entry>, attrs: str, reused: bool }
+priv struct Prepared { counts: Counts, entries: Vec<Entry>, attrs: str, reused: Option<Vec<str>> }
 
 priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut timings: Timer,
                 purpose: Preparation, other_tip: bool, reuse: bool = false)
@@ -259,12 +259,21 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         let _ = capture(staged(stage, ["update-index", "--really-refresh", "--force-write-index"]))?
         mark(mut timings, "refresh")
     }
-    let _ = capture(staged(stage, ["diff-index", "--quiet", "--cached", repo.commit.clone(), "--"]))?
+    // Only the foreground path has a locked Git tree check. Always ask
+    // Git to compare an index it wrote or refreshed, including pool builds.
+    let direct = reused && paths.is_empty() && !refresh
+    let trees: Vec<str> = if direct { verify_written_index(repo, stage, index)? } else { [] }
+    if !direct || trees.len() > MAX_TREE_PROBES {
+        let _ = capture(staged(stage, ["diff-index", "--quiet", "--cached", repo.commit.clone(), "--"]))?
+        trees.clear()
+    } else {
+        trace("verified private index")
+    }
     mark(mut timings, "diff-index")
     let bulk: u64 = 0
     for job in ids {
         if job.method is .Directory { bulk += 1 }
     }
     let counts = Counts { shared: count, total: entries.len(), bulk }
-    Prepared { counts, entries: move entries, attrs: move attrs, reused }
+    Prepared { counts, entries: move entries, attrs: move attrs, reused: if reused { .Some(move trees) } else { .None } }
 }
