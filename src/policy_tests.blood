@@ -108,7 +108,9 @@ test "checkout config uses Git's boolean spellings and only the last value" {
 
 test "conditional includes keep the safety check on overridden checkout settings" {
     let include = "includeif.gitdir/i:*/.git.path\nlocal.inc\0"
-    assert check_config("$include")? is .Available
+    assert (try check_config(include)).is_err()
+    assert (try check_config("includeif.onbranch:topic.path\nextra\0")).is_err()
+    assert check_config("includeif.hasconfig:remote.*.url:https://example.org/**.path\nshared\0")? is .Available
     for pair in ["core.autocrlf\ninput\0core.autocrlf\nno\0", "core.eol\ncrlf\0core.eol\nlf\0",
                  "core.sparsecheckout\ntrue\0core.sparsecheckout\n0\0", "worktree.guessremote\n1\0worktree.guessremote\noff\0"] {
         assert check_config(pair)? is .Available

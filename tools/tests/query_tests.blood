@@ -20,6 +20,31 @@ test "a branch-specific override cannot change checkout bytes relative to Git" {
     }
 }
 
+test "destination-only includes leave checkout to Git before any branch or pool is created" {
+    provide { std.sys.Host, std.os.Libc } {
+        for condition in ["onbranch:topic*", "gitdir:**/worktrees/*", "gitdir/i:**/WORKTREES/*"] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-config-dest-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            let _ = r.git(["config", "core.autocrlf", "no"])?
+            put("${r.dir}/.git/windows", "[core]\n\tautocrlf = true\n")?
+            let _ = r.git(["config", "includeIf.$condition.path", "windows"])?
+            assert r.git(["config", "--get", "core.autocrlf"])? == "no\n"
+            let refs = r.git(["show-ref"])?
+            assert r.reject(["sap", "fork", "-b", "topic", "../fork"])?.contains("conditional")
+            assert r.reject(["sap", "warm", "main"])?.contains("conditional")
+            assert !std.sys.Fs.exists("${r.dir}/.git/sap-pool-v1")?
+            assert r.git(["show-ref"])? == refs
+            let _ = r.git(["worktree", "add", "-b", "topic-git", "../git"])?
+            let log = r.trace(["sap", "new", "-b", "topic-sap", "../sap"])?
+            assert log.contains("conditional") && !log.contains("sap: APFS:")
+            let expected = text(tmp.join("git/file")?)?
+            assert expected == "one\r\n"
+            assert text(tmp.join("sap/file")?)? == expected
+        }
+    }
+}
+
 test "unconditional overrides and numeric booleans keep file sharing available" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-config-global-")?
@@ -28,6 +53,10 @@ test "unconditional overrides and numeric booleans keep file sharing available" 
         let global = tmp.join("global")?
         put(global, "[core]\n\tautocrlf = input\n\teol = crlf\n")?
         r.env.insert("GIT_CONFIG_GLOBAL", global.clone())
+        let _ = r.git(["remote", "add", "origin", "https://example.org/project"])?
+        put("${r.dir}/.git/shared", "[user]\n\tname = Example\n")?
+        let _ = r.git(["config", "includeIf.hasconfig:remote.*.url:https://example.org/**.path", "shared"])?
+        assert r.git(["config", "--get", "user.name"])? == "Example\n"
         let _ = r.git(["config", "core.autocrlf", "no"])?
         let _ = r.git(["config", "core.eol", "lf"])?
         let _ = r.git(["config", "core.sparseCheckout", "00"])?

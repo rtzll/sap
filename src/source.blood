@@ -75,11 +75,6 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
     let hook_enabled = true
     let hook: Warming = .Available
     let symlinks = true
-    // An override seen here can disappear on another branch or in a linked
-    // Git directory. With conditional includes, keep the stricter check on
-    // every value. An include alone (e.g. user identity) needn't stop sharing.
-    let conditional = false
-    let saw_unsupported = false
     let autocrlf = false
     let sparse = false
     let guess = false
@@ -95,7 +90,12 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
         let unsupported = !(boolean is .Some(false))
         match (key, value) {
             ("core.repositoryformatversion", _) => {},
-            (_, _) if key.starts_with("includeif.") && key.ends_with(".path") => conditional = true,
+            // Remote URLs are shared. Branch and gitdir tests can change in
+            // either direction: a currently inactive include has no visible
+            // settings to inspect. Treat unknown conditions conservatively.
+            (_, _) if key.starts_with("includeif.hasconfig:remote.*.url:") && key.ends_with(".path") => {},
+            (_, _) if key.starts_with("includeif.") && key.ends_with(".path") =>
+                fail Problem { why: "conditional Git configuration may change in a linked worktree: $key" },
             // Git reads config.worktree only with the repository extension.
             // A later override cannot prove the local extension is off.
             ("extensions.worktreeconfig", _) if !worktree_file => {},
@@ -114,13 +114,11 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
             (_, .Some(v)) if !v.contains("\n") && compatible_setting(key, v) => {},
             _ => fail Problem { why: "Git configuration: $key" },
         }
-        if autocrlf || sparse || guess || !eol { saw_unsupported = true }
     }
     if autocrlf { fail Problem { why: "Git configuration: core.autocrlf" } }
     if sparse { fail Problem { why: "Git configuration: core.sparsecheckout" } }
     if guess { fail Problem { why: "Git configuration: worktree.guessremote" } }
     if !eol { fail Problem { why: "Git configuration: core.eol" } }
-    if conditional && saw_unsupported { fail Problem { why: "conditional Git configuration override" } }
     if !symlinks || !hook_enabled { return .Disabled }
     if ref_event { move hook } else { .Available }
 }

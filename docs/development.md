@@ -87,9 +87,9 @@ Sap rechecks the start point just before registration, including the default `HE
 
 Sap checks the default hooks directory or an absolute `core.hooksPath` before preparation and again before registration. Sharing still works if `post-checkout` is missing or is a regular file without execute permission. Git handles relative hook paths, symlink hooks, named post-checkout hooks and any hook the checkout itself could create. Sap ignores a leftover `config.worktree` file when `extensions.worktreeConfig` is off.
 
-Sap uses the last value of `core.autocrlf`, `core.eol`, `core.sparseCheckout` and `worktree.guessRemote`. For example, a repository can turn off a global `core.autocrlf` setting and still share files. If Git reports an `includeIf` directive and an earlier value would prevent sharing, Sap leaves the checkout to Git. The override may apply only to the original branch or Git directory.
+Sap uses the last value of `core.autocrlf`, `core.eol`, `core.sparseCheckout` and `worktree.guessRemote`. For example, a repository can turn off a global `core.autocrlf` setting and still share files.
 
-Sap inspects the source worktree’s configuration. If an `includeIf` rule introduces checkout settings **only in the destination**, use `SAP_NO_CLONE=1 git sap new` so Git applies those settings.
+With `includeIf` rules based on the branch or Git directory, settings can appear or disappear in the destination. Even an inactive rule can affect checkout. Sap delegates `new` to Git and stops `fork`, `--include` and prewarming before registration. This also applies to identity-only rules of these kinds because Sap cannot see the contents of inactive includes. Unconditional includes and `hasconfig:remote.*.url` rules using shared remote URLs still allow sharing. Run `git sap doctor` to see which rule caused a fallback.
 
 To see how many files Sap cloned or why it used Git, run `SAP_TRACE=1 git sap new --detach ../scratch`.
 

@@ -291,7 +291,8 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
             let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
             fail Problem { why: "$rev moved during preparation" }
         }
-        if !dirs.is_empty() { recheck_includes(current, stage, dirs, config)? }
+        // The source index and shared ignore rules can change during copying.
+        if !dirs.is_empty() { check_include_ignored(current, stage, dirs)? }
         mark(mut timings, "revision")
         let mode = registration_mode(repo, hook)
         check_signal(watcher)?
