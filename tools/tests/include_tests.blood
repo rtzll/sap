@@ -291,6 +291,52 @@ test "include never falls back to a checkout without the requested files" {
     }
 }
 
+test "a source-only excludes file cannot expose an ignored build in a new branch" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-conditional-ignore-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        std.sys.Fs.create_dir("${r.dir}/build")?
+        put("${r.dir}/build/local", "private")?
+        let ignore = tmp.join("ignore")?
+        put(ignore, "build/\n")?
+        let _ = r.git(["config", "--file", ".git/extra", "core.excludesFile", ignore.clone()])?
+        let _ = r.git(["config", "includeIf.onbranch:main.path", "extra"])?
+        assert r.git(["check-ignore", "build"])? == "build\n"
+        let refs = r.git(["show-ref"])?
+        for action in ["new", "fork"] {
+            let msg = r.reject(["sap", action.clone(), "-b", "trial", "../wt", "--include", "build"])?
+            assert msg.contains("conditional")
+            assert r.git(["show-ref"])? == refs
+            assert !std.sys.Fs.exists(tmp.join("wt")?)?
+            assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+        }
+        assert text("${r.dir}/build/local")? == "private"
+    }
+}
+
+test "include rechecks shared ignore rules after copying and before registration" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-ignore-change-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        std.sys.Fs.create_dir("${r.dir}/build")?
+        put("${r.dir}/build/local", "private")?
+        let exclude = "${r.dir}/.git/info/exclude"
+        put(exclude, "build/\n")?
+        r.env.insert("EXCLUDE", exclude.clone())
+        let body = r#"case " $* " in
+    *" config --null --get-regexp "*)
+        if ! mkdir "$EXCLUDE.seen" 2>/dev/null; then : >"$EXCLUDE"; fi ;;
+esac"#
+        let out = intercept(r, tmp.path(), body, ["new", "-b", "trial", "../wt", "--include", "build"])?
+        assert out.status is .Code { code: 1 } && out.stderr.contains("not ignored")
+        assert r.git(["branch", "--list", "trial"])?.is_empty()
+        assert !std.sys.Fs.exists(tmp.join("wt")?)?
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
 test "a Git error in any include check stops before registration" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-include-check-")?

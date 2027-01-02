@@ -291,6 +291,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
             let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
             fail Problem { why: "$rev moved during preparation" }
         }
+        if !dirs.is_empty() { recheck_includes(current, stage, dirs, config)? }
         mark(mut timings, "revision")
         let mode = registration_mode(repo, hook)
         check_signal(watcher)?

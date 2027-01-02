@@ -61,6 +61,18 @@ priv fn check_include_tracked(repo: Repo, dirs: Vec<str>) -> str
     capture(tracked)?
 }
 
+// The private checkout uses the source Git directory. A conditional include
+// can change core.excludesFile in the final worktree, in either direction.
+priv fn recheck_includes(repo: Repo, stage: Stage, dirs: Vec<str>, config: str)
+    needs { std.sys.Process, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    if config.starts_with("includeif.") || config.contains("\0includeif.") {
+        fail Problem { why: "conditional Git configuration: cannot verify destination ignore rules" }
+    }
+    // The source index and shared ignore rules can change during copying
+    // or while waiting for the registration lock.
+    check_include_ignored(repo, stage, dirs)?
+}
+
 // Check each directory without a trailing slash. "cache/*" can match
 // "cache/" while allowing exceptions inside the tree.
 priv fn check_include_ignored(repo: Repo, stage: Stage, dirs: Vec<str>)
