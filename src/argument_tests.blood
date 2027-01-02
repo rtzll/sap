@@ -227,3 +227,16 @@ test "argument order and unrelated options keep a checkout predictable" {
         assert canonical(line.split(" ")) == line.split(" ")
     }
 }
+
+test "find the destination whenever Git could create a branch" {
+    for line in ["../wt", "../wt main", "../wt -b x", "--lock -b x ../wt", "-B x ../wt main", "-fbx ../wt", "-fb x ../wt",
+                 "-f ../wt", "--guess-remote ../wt topic", "--reason why --lock ../wt", "--reas why -bx ../wt",
+                 "--reason=why --lock ../wt", "--no-reason ../wt", "-b -d ../wt", "-bd ../wt", "-d --no-detach ../wt",
+                 "--det --no-det ../wt", "-b x -- ../wt", "-- ../wt", "-b x --end-of-options ../wt", "../wt -- main"] {
+        assert new_branch_path(line.split(" ")) is .Some("../wt")
+    }
+    for line in ["-d ../wt", "../wt main --detach", "-fd ../wt", "--det ../wt", "--no-detach -d ../wt",
+                 "-b x", "--lock", "-b", "--reason", "--"] {
+        assert new_branch_path(line.split(" ")) is .None
+    }
+}

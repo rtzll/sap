@@ -130,14 +130,43 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
     fail Problem { why: "$path already exists. Choose a different path with git sap new -b <branch> <path>." }
 }
 
+// Find the destination in any form Git accepts, unless it stays detached.
+// Without -b, Git can name a branch after the folder or a remote branch.
+priv fn new_branch_path(args: Vec<str>) -> Option<view str> from { args } {
+    let path: Option<u64> = .None
+    let detach = false
+    let i = 0u64
+    while i < args.len() {
+        let word: view str = args[i]
+        if word == "--" || word == "--end-of-options" {
+            if path.is_none() && i + 1 < args.len() { path = .Some(i + 1) }
+            break
+        }
+        if word.len() < 2 || !word.starts_with("-") {
+            if path.is_none() { path = .Some(i) }
+        } else if word.starts_with("--") {
+            // Git accepts shortened long options. The last --[no-]detach wins.
+            if "--reason".starts_with(word) { i += 1 }
+            else if "--detach".starts_with(word) { detach = true }
+            else if word.len() > 5 && "--no-detach".starts_with(word) { detach = false }
+        } else {
+            // -b and -B end a cluster such as -fb. The name can be attached.
+            for n in 1..word.len() {
+                if word.byte(n) == 'd' { detach = true }
+                if word.byte(n) != 'b' && word.byte(n) != 'B' { continue }
+                if n + 1 == word.len() { i += 1 }
+                break
+            }
+        }
+        i += 1
+    }
+    if detach { return .None }
+    args.get_view(path?)
+}
+
 priv fn check_branch_destination(args: Vec<str>, inferred: bool)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    if args[0] == "-b" && args.len() >= 3 && args.len() <= 4 && !args[2].starts_with("-") {
-        check_destination(args[2], inferred)?
-    } else if args.len() == 1 && !args[0].starts_with("-") {
-        // With just a path Git can create a branch named after the folder.
-        check_destination(args[0], false)?
-    }
+    if new_branch_path(args) is .Some(path) { check_destination(path, inferred)? }
 }
 
 @derive(Copy)

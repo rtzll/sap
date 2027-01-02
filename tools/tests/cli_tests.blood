@@ -238,3 +238,32 @@ test "doctor still reports file sharing when prewarming cannot be inspected" {
         assert info.stdout.contains("Prewarming: unavailable (Homebrew's")
     }
 }
+
+test "an occupied path creates or resets no branch in any argument form" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-order-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let dst = tmp.join("occupied")?
+        std.sys.Fs.create_dir(dst)?
+        put("$dst/keep", "mine")?
+        // Git creates a local branch for a name found only on a remote.
+        let _ = r.git(["remote", "add", "origin", "."])?
+        let _ = r.git(["update-ref", "refs/remotes/origin/topic", "HEAD"])?
+        let _ = r.git(["commit", "--allow-empty", "-qm", "next"])?
+        let _ = r.git(["branch", "old", "HEAD~1"])?
+        let refs = r.git(["show-ref"])?
+        for line in ["../occupied -b retry", "--lock -b retry ../occupied", "-B old ../occupied", "-fbretry ../occupied",
+                     "-f ../occupied", "--reason why --lock ../occupied", "--reas why --lock -b retry ../occupied",
+                     "-d --no-detach ../occupied", "-b retry -- ../occupied", "--end-of-options ../occupied",
+                     "../occupied topic", "--track ../occupied topic"] {
+            assert r.reject("sap new $line".split(" "))?.contains("already exists")
+            assert r.git(["show-ref"])? == refs
+        }
+        assert text("$dst/keep")? == "mine"
+        let _ = r.git(["sap", "new", "../free", "-b", "retry"])?
+        assert r.at(tmp.join("free")?).git(["branch", "--show-current"])?.trim() == "retry"
+        let _ = r.git(["sap", "new", "../remote", "topic"])?
+        assert r.at(tmp.join("remote")?).git(["branch", "--show-current"])?.trim() == "topic"
+    }
+}
