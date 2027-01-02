@@ -6,7 +6,7 @@ The macOS package contains `git-sap`, its manual, Bash and Zsh completions and l
 
 1. Update `version` in `package.blood` and `VERSION` in `src/cli/main.blood` together in a dedicated commit. The integration suite and packager check that they match. Record user-facing changes in the [changelog](../CHANGELOG.md).
 2. In a clean checkout, run `just check`, `just stress 731` and `just package`. The packager needs Python 3.9+, Xcode Command Line Tools and network access to fetch two checksum-pinned license notices for the Blood toolchain. Review those files and digests when updating Blood.
-3. Check `dist/SHA256SUMS` and the matching `dist/git-sap-<version>-macos-arm64.tar.gz`. The compressed budget is 1 MiB. The [archive test](../scripts/test-package.sh) checks the exact binary, manual, completions, diagnostics and an independent `--include` checkout.
+3. Check `dist/SHA256SUMS` and the matching `dist/git-sap-<version>-macos-arm64.tar.gz`. The compressed budget is 1 MiB. The [archive test](../scripts/test-package.sh) checks the exact binary, manual, completions, diagnostics, explicit and saved includes, batch forks and disk usage.
 
 The [Test workflow](../.github/workflows/test.yml) packages the binary that passed integration tests. Successful builds on `main` retain the archive and checksum as `git-sap-macos-arm64-<commit>` for 14 days. The workflow has read-only repository access. It never creates a tag, a release or a tap commit.
 

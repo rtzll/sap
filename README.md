@@ -17,6 +17,8 @@ git sap --version
 
 You can also [build from source](#build-on-macos). If you're switching from a manual installation, run `git sap cool` in any repositories you prewarmed first. Check `type -a git-sap` for an older copy on your `PATH`.
 
+The examples using saved directories, multiple branches in one `fork`, and `stats` require the development build. With 0.3.2, run `fork` once per branch and pass `--include` each time.
+
 ## Try it
 
 In a [trusted local repository](docs/development.md#safety-limits), give a coding agent a clean checkout while you keep working:
@@ -44,6 +46,8 @@ git sap fork -b try/one -b try/two -b try/three
 Sap prepares one snapshot at your current `HEAD` and creates a sibling worktree for each new branch. If you staged part of a file and kept editing, each copy starts with the same `git diff --cached` and `git diff`. You can edit, stage or commit independently. Your original files and index stay in place.
 
 With multiple branches, omit the path. `--print-path` prints one absolute path per branch in order after all succeed. If registration fails partway through, Sap keeps completed worktrees and lists them on stderr. Inspect `git sap list` and `git branch` before retrying.
+
+On [ripgrep with a built `target/`](docs/benchmark.md#eight-worktrees-from-one-edit), one eight-branch fork took **1.30 s** through first status. Eight separate forks took **1.80 s**. A Git script using two patches and APFS `clonefile` took **1.31 s**.
 
 Use `--untracked` to bring along non-ignored untracked files, or `--include target` for an ignored build. Check for secrets first. Choose a new folder outside the original worktree on the same APFS volume. [Fork safety and limitations](docs/development.md#forking-unfinished-work)
 

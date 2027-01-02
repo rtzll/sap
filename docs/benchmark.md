@@ -1,6 +1,6 @@
 # Sap benchmarks
 
-[Pulumi demo](#pulumi-docs) · [Rust builds](#reusing-a-rust-build) · [Other repositories](#time-to-a-clean-worktree) · [Disk space](#disk-space) · [CPU and first status](#creation-and-first-status) · [Profiles](#where-the-time-goes) · [Optimizing Sap](#optimizing-sap) · [Reproduce](../twig-results/README.md)
+[Pulumi demo](#pulumi-docs) · [Rust builds](#reusing-a-rust-build) · [Eight worktrees](#eight-worktrees-from-one-edit) · [Other repositories](#time-to-a-clean-worktree) · [Disk space](#disk-space) · [CPU and first status](#creation-and-first-status) · [Profiles](#where-the-time-goes) · [Optimizing Sap](#optimizing-sap) · [Reproduce](../twig-results/README.md)
 
 ## Pulumi docs
 
@@ -42,6 +42,42 @@ fn last_max_count_can_be_zero() {
 ```
 
 Cargo reused all the dependencies in this particular build. Other projects may invalidate artifacts after a path, toolchain or environment change.
+
+## Eight worktrees from one edit
+
+On [ripgrep at `669cb4c`](https://github.com/BurntSushi/ripgrep/tree/669cb4c755db20b26c3af3d923c042ae224c7496), we staged a comment in `crates/core/flags/defs.rs`, appended another without staging it and kept a local Cargo build in `target/`. Each workflow created eight branches at `HEAD` with both edits and an independent copy of the build.
+
+| Workflow | Create all eight | Through first status in all eight | Range through status |
+| --- | ---: | ---: | ---: |
+| Git + two patches + APFS `clonefile` | 1.13 s | 1.31 s | 1.22–1.63 s |
+| Eight `git sap fork` commands | 1.44 s | 1.80 s | 1.78–2.31 s |
+| One `git sap fork` with eight `-b` options | 0.93 s | 1.30 s | 1.21–1.60 s |
+
+Batching cut the median through first status by **28%** compared with separate forks. The batch created the worktrees faster than the Git script in all six rounds. Its first status took longer, leaving the two effectively tied through status. The Git script assumes the patches apply and `target/` is safe to copy. Sap checks the source, paths and ignore rules.
+
+These are independent medians of six runs on an M1 Pro with APFS, Git 2.98.0, Cargo 1.101.0 and Sap `254bc6a`, with prewarming disabled. We ran one warm-up per workflow, then all six orders once, with warm filesystem caches. For each trial:
+
+1. For Git, save `git diff --cached --binary` and `git diff --binary` once. For each branch, run `git worktree add -b <branch> <path> HEAD`, apply the first patch with `git apply --index`, apply the second with `git apply`, and clone `target/` with macOS `clonefile(2)`. For Sap, set `git config --local sap.include target` before timing and run the release binary with branches `agent/0` through `agent/7`. Only the batch used `--print-path`.
+2. Stop the creation clock, then run `git status --porcelain --untracked-files=no` in each worktree in order. Stop the second clock.
+3. Outside the timed interval, compare `git ls-files --stage -z` and both binary diffs with the source, check for the build directory and run `git sap stats`. Remove the worktrees and branches and check the source index byte for byte.
+
+After first status, `stats` counted 23,746 regular files across the source and eight worktrees. It reported 2.6 GiB allocated across those nine worktrees, including repeated references to shared blocks. APFS reported 33.9 MiB private for the Git workflow and zero private file bytes for both Sap workflows. Shared data still occupies disk space. These totals exclude `.git` and directory metadata.
+
+In a separate batch we ran `cargo test --offline --locked --bin rg` in each new worktree. All 118 tests passed in each, and combined private allocation across all nine worktrees rose to 289.8 MiB.
+
+<details>
+<summary>Samples in milliseconds (creation / through first status)</summary>
+
+| Order | Git | Separate | Batch |
+| --- | ---: | ---: | ---: |
+| Git, separate, batch | 1045 / 1222 | 1431 / 1784 | 946 / 1420 |
+| Git, batch, separate | 1049 / 1237 | 1431 / 1795 | 915 / 1300 |
+| Separate, Git, batch | 1179 / 1354 | 1446 / 1808 | 935 / 1294 |
+| Separate, batch, Git | 1090 / 1270 | 1440 / 1793 | 910 / 1275 |
+| Batch, Git, separate | 1209 / 1390 | 1459 / 1809 | 1183 / 1596 |
+| Batch, separate, Git | 1446 / 1631 | 1952 / 2305 | 859 / 1213 |
+
+</details>
 
 ## Time to a clean worktree
 

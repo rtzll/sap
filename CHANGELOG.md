@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Save ignored build directories with `git config --local --add sap.include target`. `new`, `add` and `fork` use the saved list. Pass `--include` to replace it for one command or `--no-include` to skip it.
+- Create several worktrees from one snapshot with `git sap fork -b try/one -b try/two`. Each starts with the same staged and unstaged changes. `--print-path` prints the paths in order after all succeed. If registration stops partway through, Sap keeps and lists completed worktrees.
+- Run `git sap stats` to see logical size, disk allocation, private bytes and shared references across APFS worktrees, including ignored builds. Sap counts hard links once and reports allocation it can’t classify separately.
+
 ## 0.3.2
 
 - `git sap new` and `fork` reject paths such as `../missing/../existing` before Git can overwrite files. They also check for stale or locked worktree registrations before creating or resetting a branch.
