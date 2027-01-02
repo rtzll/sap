@@ -174,6 +174,27 @@ The [inputs and reproduction guide](../twig-results/README.md) includes the pins
 
 ## Optimizing Sap
 
+### Overlapping Git queries on small repositories
+
+Sap now reads `sap.include` while inspecting the source. When creating a clean worktree on a branch, it also checks for an existing registration while rechecking the source under the registration lock. Git still verifies the private index before that lock and the new worktree’s `HEAD` after registration.
+
+Median milliseconds to create **one new branch and worktree**, including the first `git status --porcelain --untracked-files=no`:
+
+| Repository | Other linked worktrees | Git | Sap 0.4.0 | Sap `8df255b` |
+| --- | ---: | ---: | ---: | ---: |
+| Workers starter (6 files) | 0 | 41.6 | 92.8 | 88.1 |
+| Workers starter | 1 | 41.7 | 98.9 | 85.5 |
+| git-twig (45 files) | 0 | 50.6 | 99.0 | 90.8 |
+| git-twig | 1 | 49.6 | 105.4 | 90.7 |
+| Axo (2,083 files) | 0 | 478.1 | 213.1 | 209.9 |
+| Axo | 1 | 484.9 | 220.0 | 209.0 |
+
+With one linked worktree, Sap took about **14% less time** on both small repositories. Git still had the lowest median on those two trees. With no sibling, Sap already skips `git worktree list`, so only the first overlap helps. The new build beat 0.4.0 in nine of twelve rounds on git-twig without a sibling and seven of twelve on Axo without a sibling.
+
+We used the [same input trees](../twig-results/README.md#inputs-and-samples) on an M1 Pro with APFS, Git 2.98.0 and Blood 0.0.30 release builds. We disabled global and system Git configuration, prewarming and profiling. From a clean `repo` on `main`, we ran `git sap new -b fix` and `git worktree add -b fix <path>`, passing Git the absolute path to the same `repo-fix` folder. The optional sibling was a detached checkout of `HEAD`. With warm filesystem caches, we ran one warm-up per tool, then all six orders twice.
+
+Outside the timer we checked the commit, branch, staged entries, file contents, modes, symlinks and independent file identities. For Sap we also required `stats` to report nonzero shared references across the repository. We removed the worktree and branch after each trial.
+
 ### Spreading file work across directories
 
 On Pulumi docs, eight consecutive file claims used to span 1.94 directories on average. With [interleaving](development.md#profile-a-checkout), all 14,803 groups of eight consecutive claims spanned eight directories. This may reduce contention on APFS. Workers can still finish in any order.
