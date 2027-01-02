@@ -88,6 +88,23 @@ priv fn hook_records(command: str) -> str {
     "hook.sap-prewarm.command\n$command\0hook.sap-prewarm.event\nreference-transaction\0"
 }
 
+// An explicit enable is a user preference. Leave it intact across warm/cool.
+// Only filter it for installation and diagnostics: registration must still
+// see every entry before it can suppress the hook.
+priv fn installation_entries() -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let entries = hook_entries(false)?
+    let managed = ""
+    let enabled = true
+    for record in entries.split_views("\0") {
+        if record.is_empty() { continue }
+        let (key, value) = config_pair(record)
+        if key == "hook.sap-prewarm.enabled" { enabled = git_bool(value) ?? false }
+        else { managed.push(record); managed.push("\0") }
+    }
+    if !enabled { fail Problem { why: "hook.sap-prewarm.enabled is false or invalid" } }
+    move managed
+}
+
 priv enum HookCheck { Normal, Probe(str), Verified(std.sys.Stat) }
 
 // A hit already schedules its own refill. A detached HEAD or a new, unrelated
@@ -139,13 +156,21 @@ priv fn registration_mode(repo: Repo, hook: HookCheck) -> WorktreeMode needs { s
 
 // Probe support without writing anything. Older Git versions can accept
 // the config keys but silently ignore them.
-priv fn named_hooks() -> bool needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+priv fn prewarm_problem(settings: Warming) -> Option<str> needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    if settings is .Disabled(why) { return .Some("disabled ($why)") }
     let result = output(git([
         "-c", "hook.sap-prewarm.command=:", "-c", "hook.sap-prewarm.event=reference-transaction",
         "hook", "list", "-z", "reference-transaction",
     ]))?
-    let hooks = decode_lossy(move result.stdout)
-    exit_code(result.status) == 0 && hooks.split_views("\0").contains("sap-prewarm")
+    let hooks = decode_lossy(move result.stdout).split("\0")
+    if hooks.contains("event-disabled\tsap-prewarm") { return .Some("disabled (hook.reference-transaction.enabled)") }
+    if exit_code(result.status) == 0 && hooks.contains("sap-prewarm") { return .None }
+    if result.status is .Code { code: 129 } {
+        return .Some("unavailable (requires Git 2.54+ with named hooks)")
+    }
+    let detail = decode_lossy(move result.stderr).trim()
+    if !detail.is_empty() { return .Some("unavailable (git hook list: $detail)") }
+    .Some("unavailable (git hook list did not report sap-prewarm; check named hook support and configuration)")
 }
 
 priv fn unset_hook(key: str, value: str) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
@@ -197,9 +222,15 @@ priv fn activate(root: str, ref: str, slots: u64, watcher: std.sys.SignalWatcher
     let command = hook_command(ref, exe)
     let record = "$ref\n$exe"
     if slots > 1 { record.push("\n$slots") }
-    let entries = hook_entries(false)?
+    let entries = installation_entries()?
     if !entries.is_empty() {
-        if entries != hook_records(command) || hook_entries(true)? != entries || !record_matches("$root/watch", record) {
+        let local = hook_entries(true)?
+        let (key, value) = config_pair(entries.split_views("\0")[0])
+        if local != entries || key != "hook.sap-prewarm.command"
+            || !(value is .Some(cmd) && unedited_hook(cmd) && entries == hook_records(cmd)) {
+            fail Problem { why: "user-managed or modified hook.sap-prewarm; inspect git config --show-origin --get-regexp '^hook\\.sap-prewarm\\.' before changing it" }
+        }
+        if entries != hook_records(command) || !record_matches("$root/watch", record) {
             fail Problem { why: "hook.sap-prewarm is already configured. Run git sap cool before changing branches, slots or installations." }
         }
         maintain(root, ref, watcher)?
@@ -230,10 +261,7 @@ priv fn warm(branch: str, slots: u64 = 1) -> u8 needs { Checkout } fails { Probl
         fail Problem { why: "expected an existing local branch. Try git sap warm main." }
     }
     let (repo, settings) = source()?
-    if settings is .Disabled { fail Problem { why: "prewarming is disabled by the environment or Git configuration" } }
-    if !named_hooks()? {
-        fail Problem { why: "prewarming needs Git with named reference-transaction hooks enabled (git hook list)" }
-    }
+    if prewarm_problem(settings)? is .Some(why) { fail Problem { why: "prewarming $why" } }
     let root = pool_dir(repo)
     let fresh = !std.sys.Fs.exists(root)?
     if fresh { make_private(root)? }

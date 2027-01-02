@@ -47,7 +47,7 @@ priv fn config_agrees(mut t: std.Tape) -> bool {
     let result = check_config(data) ?? return false
     let configured = event && !command.is_empty() && !command.contains("\n")
     let ok = match result {
-        .Disabled => !enabled || !links,
+        .Disabled(_) => !enabled || !links,
         .Available => enabled && links && !configured,
         .Configured(cmd) => enabled && links && configured && cmd == command,
     }
@@ -89,7 +89,7 @@ test "checkout config uses Git's boolean spellings and only the last value" {
         assert check_config("core.symlinks$on\0$hook")? is .Configured("cmd")
     }
     for off in ["\nno", "\noff", "\n0"] {
-        assert check_config("core.symlinks$off\0$hook")? is .Disabled
+        assert check_config("core.symlinks$off\0$hook")? is .Disabled(_)
     }
     // A multiline value is invalid, not a bare key, even if each line is true.
     for bad in ["true\ntrue", "true\n", "\ntrue", "\n", "maybe"] {
@@ -98,8 +98,8 @@ test "checkout config uses Git's boolean spellings and only the last value" {
         }
         assert (try check_config("extensions.worktreeconfig\n$bad\0", true)).is_err()
         for key in ["core.symlinks", "hook.sap-prewarm.enabled"] {
-            assert check_config("$key\n$bad\0$hook")? is .Disabled
-            assert check_config("$hook$key\ntrue\0$key\n$bad\0")? is .Disabled
+            assert check_config("$key\n$bad\0$hook")? is .Disabled(_)
+            assert check_config("$hook$key\ntrue\0$key\n$bad\0")? is .Disabled(_)
         }
     }
     assert check_config("hook.sap-prewarm.enabled\0$hook")? is .Configured("cmd")

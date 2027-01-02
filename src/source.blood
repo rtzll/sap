@@ -1,7 +1,7 @@
 namespace sap
 
 // A configured hook still needs a matching private watch record.
-priv enum Warming { Disabled, Available, Configured(str) }
+priv enum Warming { Disabled(str), Available, Configured(str) }
 
 // Git can return a bare key, which has no value, or a multiline value.
 // Keep them apart: Git reads only the bare key as true.
@@ -119,7 +119,8 @@ priv fn check_config(text: str, worktree_file: bool = false) -> Warming fails { 
     if sparse { fail Problem { why: "Git configuration: core.sparsecheckout" } }
     if guess { fail Problem { why: "Git configuration: worktree.guessremote" } }
     if !eol { fail Problem { why: "Git configuration: core.eol" } }
-    if !symlinks || !hook_enabled { return .Disabled }
+    if !hook_enabled { return .Disabled("hook.sap-prewarm.enabled is false or invalid") }
+    if !symlinks { return .Disabled("core.symlinks is false or invalid") }
     if ref_event { move hook } else { .Available }
 }
 
@@ -192,7 +193,9 @@ priv fn source(start: Start = .Head) -> (Repo, Warming)
     }
     let (repo, config) = inspect_source(start)?
     let warming = check_source(repo, config)?
-    if enabled("SAP_NO_POOL") || enabled("SAP_NO_BULK") || enabled("SAP_NO_CLONE") { warming = .Disabled }
+    for name in ["SAP_NO_POOL", "SAP_NO_BULK", "SAP_NO_CLONE"] {
+        if enabled(name) { return (move repo, .Disabled("$name=1")) }
+    }
     (repo, warming)
 }
 

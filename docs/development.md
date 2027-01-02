@@ -126,6 +126,8 @@ git sap cool                           # remove the hook and unused spares
 
 `warm` accepts any existing local branch and waits for initial preparation. It requires Git with named hook support (`git hook list`, introduced in [Git 2.54](https://github.com/git/git/blob/v2.54.0/Documentation/RelNotes/2.54.0.adoc)).
 
+`git sap doctor` reports disabled hook settings separately from missing Git support. An explicit `hook.sap-prewarm.enabled=yes` survives `cool` and lets you run `warm` again. A false value keeps prewarming off. For a conflicting or edited hook, inspect `git config --show-origin --get-regexp '^hook\.sap-prewarm\.'` before changing anything.
+
 `--slots <n>` or `--slots=<n>` accepts a positive integer, before or after the branch, and defaults to one. For example, `git sap warm main --slots 8` keeps eight spares for agents that start together. Run `git sap cool` before changing the count or branch.
 
 Choose the count based on how many checkouts you need at once. Sap prepares each spare independently, one at a time, so an edit in one spare cannot spread to another. Larger pools take more disk space and more time to build. Each update to the watched branch can require rebuilding the entire pool.

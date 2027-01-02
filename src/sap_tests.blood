@@ -406,8 +406,8 @@ test "only a configured Sap ref hook can enable prewarming" {
     assert check_config(config)? is .Configured("cmd")
     assert check_config("${event}hook.sap-prewarm.command\ncmd\0")? is .Configured("cmd")
     for key in ["core.symlinks", "hook.sap-prewarm.enabled"] {
-        assert check_config("$key\nfalse\0$config")? is .Disabled
-        assert check_config("$config$key\nfalse\0")? is .Disabled
+        assert check_config("$key\nfalse\0$config")? is .Disabled(_)
+        assert check_config("$config$key\nfalse\0")? is .Disabled(_)
         assert check_config("$key\nfalse\0$config$key\nTRUE\0")? is .Configured("cmd")
     }
     assert (try check_config("hook.other.event\npost-checkout\0")).is_err()

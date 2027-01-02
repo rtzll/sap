@@ -3,13 +3,15 @@ namespace sap
 // Inspect the saved record and the current branch tip, without consuming a
 // spare or trying to repair a hook. The checkout still validates every file.
 priv fn pool_status(repo: Repo, settings: Warming) -> str needs { Checkout } fails { Problem, std.sys.IoError } {
-    if !named_hooks()? { return "unavailable (requires Git 2.54+ with named hooks)" }
-    if settings is .Disabled { return "disabled by the environment or Git configuration" }
+    if prewarm_problem(settings)? is .Some(why) { return why.clone() }
     let root = pool_dir(repo)
-    let entries = hook_entries(false)?
+    let entries = installation_entries()?
     if entries.is_empty() && !std.sys.Fs.exists(root)? { return "off (git sap warm <branch> to enable)" }
     let .Some(watch) = active_watch(root, settings) else {
-        return "hook and pool do not match; inspect hook.sap-prewarm and $root"
+        if !entries.is_empty() && !std.sys.Fs.exists("$root/watch")? {
+            return "hook and pool do not match; existing hook.sap-prewarm has no Sap watch record. Inspect its Git configuration."
+        }
+        return "hook and pool do not match; inspect the modified or missing hook.sap-prewarm and $root"
     }
     let expected = hook_records(hook_command(watch.ref, hook_executable()?))
     if entries != expected || hook_entries(true)? != expected {
