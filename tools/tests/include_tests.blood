@@ -1,5 +1,26 @@
 namespace tools
 
+test "checkout help bypasses saved directories only when parsed as an option" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-saved-help-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["config", "--local", "sap.include", "../invalid"])?
+        let help = r.git(["sap", "-h"])?
+        for action in ["new", "add", "fork"] {
+            for flag in ["-h", "--help"] {
+                assert r.git(["sap", action.clone(), "-b", "q", flag.clone()])? == help
+            }
+        }
+        assert r.git(["sap", "new", "-b", "q", "--from", "main", "-h"])? == help
+        assert r.git(["sap", "new", "-b", "q", "-qh"])? == help
+        assert r.reject(["sap", "new", "-bh", "../h"])?.contains("sap.include")
+        assert r.reject(["sap", "new", "-b", "q", "--", "-h"])?.contains("sap.include")
+        assert r.reject(["sap", "new", "--lock", "--reason", "--help", "../locked"])?.contains("sap.include")
+        assert r.git(["branch", "--list", "q"])?.is_empty()
+    }
+}
+
 test "saved includes use only direct local entries and explicit paths replace them" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-saved-")?

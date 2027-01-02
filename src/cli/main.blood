@@ -158,6 +158,7 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
 // Even when checkout must go to Git, keep the destination and force count.
 @derive(Copy)
 priv struct AddForm {
+    help: bool = false,
     no_include: bool = false,
     path: Option<u64> = .None,
     revision: Option<u64> = .None,
@@ -176,6 +177,7 @@ priv fn operand(mut form: AddForm, i: u64) {
 
 priv fn git_word(mut form: AddForm, word: view str, i: u64) -> ArgMode {
     match word {
+        "-h" | "--help" => { form.help = true; form.predictable = false },
         "--" | "--end-of-options" => { form.predictable = false; return .Literal },
         "-b" | "-B" => {
             if form.branch.is_some() { form.predictable = false }
@@ -197,7 +199,10 @@ priv fn git_word(mut form: AddForm, word: view str, i: u64) -> ArgMode {
         _ => {
             form.predictable = false
             // -b and -B consume the rest of the cluster or the next word.
+            let known = true
             for n in 1..word.len() {
+                if known && word.byte(n) == 'h' { form.help = true }
+                if word.byte(n) != 'd' && word.byte(n) != 'q' && word.byte(n) != 'f' { known = false }
                 if word.byte(n) == 'd' { form.detached = true }
                 if word.byte(n) == 'f' { form.force += 1 }
                 if word.byte(n) != 'b' && word.byte(n) != 'B' { continue }
@@ -338,6 +343,7 @@ priv fn scan_options(move words: Vec<str>, forking: bool = false)
             },
         }
     }
+    if form.help { return (args, dirs, start, print_path, contents, form) }
     if mode is .IncludeValue { fail Problem { why: "--include needs an ignored directory" } }
     if form.no_include && !dirs.is_empty() { fail Problem { why: "choose --include or --no-include" } }
     if mode is .FromValue { fail Problem { why: "--from needs a start point" } }
@@ -432,7 +438,7 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         std.sys.Stdio.eprintln(HELP)
         return 129
     }
-    if args.len() == 1 && (args[0] == "-h" || args[0] == "--help") {
+    if form.help {
         std.sys.Stdio.write_out(HELP)?
         return 0
     }
