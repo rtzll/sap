@@ -154,6 +154,64 @@ test "a competing writer wins between inspection and any file or index rename" (
     }
 }
 
+// Lose the race on one batch member. Its private stage is no longer
+// disposable, earlier installations belong to the user and later copies
+// are still private. Exercise the same handoff order as publish_batch.
+@tag("simulation")
+test "a contested batch member retains its work and discards only pending copies" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture,
+              MemoryStages, std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let count = t.uint_span(2, 8)
+        let stop = t.pick(count)
+        let after_file = t.pick(2)
+        let repo = Repo { root: "/src", admin: "/admin", common: "/admin", commit: "a", hooks: "" }
+        let stages: Vec<Stage> = []
+        for i in 0..count {
+            let stage = stage_at(repo, "/stage-$i")
+            std.sys.Fs.make_dir_all(stage.tree)?
+            std.sys.write_text("${stage.tree}/file", "snapshot")?
+            std.sys.write_text(stage.index, "index")?
+            stages.push(move stage)
+        }
+        for i in 0..count {
+            let dest = "/dest-$i"
+            let admin = "/admin-$i"
+            std.sys.Fs.create_dir(dest)?
+            std.sys.Fs.create_dir(admin)?
+            std.sys.write_text("$dest/.git", "registered")?
+            let stage = stages.pop() ?? fail Problem { why: "missing fork stage" }
+            if i == stop {
+                let path = if after_file == 0 { "$dest/file" } else { "$admin/index" }
+                let failed = scope {
+                    let other = fork { interfere_after(path, after_file)? }
+                    let code: Option<u8> = try finish_registration(stage, dest, 0) {
+                        install_files(stage, dest, admin)?
+                    }
+                    std.tasks.Task.join(move other)?
+                    code.is_none()
+                }
+                assert failed && record_matches(path, "theirs")
+                assert record_matches("$dest/.git", "registered")
+                assert record_matches("$dest/file", "snapshot") == (after_file == 1)
+                assert !std.sys.Fs.exists("$admin/index.lock")?
+                break
+            }
+            assert finish_registration(stage, dest, 0) { install_files(stage, dest, admin)? }? == 0
+        }
+        discard_batch(stages)
+        for i in 0..count {
+            let dir = "/stage-${count - i - 1}"
+            assert std.sys.Fs.exists(dir)? == (i == stop)
+            if i < stop {
+                assert record_matches("/dest-$i/file", "snapshot") && record_matches("/admin-$i/index", "index")
+            } else if i == stop {
+                assert record_matches("$dir/index", "index")
+                assert record_matches("$dir/tree/file", "snapshot") != record_matches("/dest-$i/file", "snapshot")
+            }
+        }
+    }
+}
+
 // An included tree moves as a single directory. A build starting in the
 // destination can create target/ just before that move or write into it after.
 priv fn start_build(moves: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

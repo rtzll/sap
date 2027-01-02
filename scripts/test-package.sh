@@ -38,6 +38,10 @@ git -c user.name=Sap -c user.email=sap@example.org commit -qm seed
 export SAP_SHARE="$prefix/share"
 /bin/bash --noprofile --norc -ec '
     source "$SAP_SHARE/bash-completion/completions/git-sap"
+    COMP_WORDS=(git-sap st)
+    COMP_CWORD=1
+    _sap_direct
+    test "${COMPREPLY[*]}" = stats
     COMP_WORDS=(git-sap new --pri)
     COMP_CWORD=2
     _sap_direct
@@ -45,6 +49,9 @@ export SAP_SHARE="$prefix/share"
     COMP_WORDS=(git-sap fork --un)
     _sap_direct
     test "${COMPREPLY[*]}" = "--untracked"
+    COMP_WORDS=(git-sap fork --no)
+    _sap_direct
+    test "${COMPREPLY[*]}" = "--no-include"
     warm() {
         COMP_WORDS=(git-sap warm "$@")
         COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
@@ -64,7 +71,7 @@ export SAP_SHARE="$prefix/share"
     autoload -Uz compinit
     compinit -D -u
     [[ $_comps[git-sap] == _git-sap ]]
-    compadd() { [[ " $* " == *" doctor "* && " $* " == *" fork "* ]] }
+    compadd() { [[ " $* " == *" doctor "* && " $* " == *" fork "* && " $* " == *" stats "* ]] }
     words=(git sap doc)
     CURRENT=2
     emulate ksh -c _git_sap
@@ -105,5 +112,23 @@ test "$(git -C "$fork" show :note)" = staged
 test "$(cat "$fork/note")" = working
 test ! -e "$fork/extra"
 test "$(cat "$fork/target/data")" = original
+git config --local --add sap.include target
+git sap fork -b try/one -b try/two --print-path >../paths
+printf '%s\n' "$(pwd -P)-try-one" "$(pwd -P)-try-two" | cmp - ../paths
+while IFS= read -r path; do
+    test "$(git -C "$path" show :note)" = staged
+    test "$(cat "$path/note")" = working
+    test "$(cat "$path/target/data")" = original
+    test ! -e "$path/extra"
+done <../paths
+printf 'changed\n' >../orchard-try-one/target/data
+test "$(cat ../orchard-try-two/target/data)" = original
+test "$(cat target/data)" = original
+git sap new -b clean --no-include
+test ! -e ../orchard-clean/target
+git sap stats >../stats
+grep -qx 'Worktrees: 5' ../stats
+# Four in orchard, three per fork, and only .gitignore in clean.
+grep -qx 'Regular files: 14' ../stats
 cmp .git/index ../original-index
 echo "Verified $name"
