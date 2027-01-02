@@ -61,11 +61,19 @@ pub fn Run.native(r: Run, move args: Vec<str>) -> str
     log
 }
 
-priv fn compare(r: Run, target: str, revision: str = "HEAD")
+priv fn compare(r: Run, target: str, revision: str = "HEAD", recheck: Vec<str> = [])
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError, Fault } {
     let base = "${r.dir}/../baseline"
     let _ = r.git(["worktree", "add", "--detach", base.clone(), revision.clone()])?
     assert contents(target)? == contents(base)?
+    // Replaced blobs keep their original index IDs. Git status can trust
+    // the stat cache in one checkout and rehash a same-tick file in the
+    // other. Force a content check on both sides for those paths.
+    for path in recheck {
+        let old = std.sys.FileTime.At { value: .{ ns: 1_000_000_000 } }
+        std.sys.Fs.set_times("$base/$path", old, old)?
+        std.sys.Fs.set_times("$target/$path", old, old)?
+    }
     let queries: Vec<Vec<str>> = [["status", "--porcelain", "-z"], ["ls-files", "-s", "-z"], ["rev-parse", "HEAD"]]
     for args in queries {
         assert r.at(target).git(args.clone())? == r.at(base).git(args.clone())?
