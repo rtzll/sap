@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- `git sap new` starts faster on small repositories. Sap overlaps independent Git queries and can reuse a small index after verifying its contents against the commit. Git still creates the branch and registers the worktree. [See the timings and fallback cases](https://github.com/rtzll/sap/blob/v0.4.1/docs/benchmark.md#reusing-a-verified-index-on-small-repositories).
+- Sap now asks Git to write files affected by `git replace`, even when the original file still matches the index. Prewarming pauses while replacement refs exist. If you used replacement refs while prewarming on an older version, run `git sap cool` after upgrading, even if you already removed the refs. Once the refs are gone, run `git sap warm <branch>` to resume prewarming.
+- With a custom `GIT_REPLACE_REF_BASE`, Git handles ordinary checkouts. Sap stops operations that require copying, including `fork` and `new --include`.
+
 ## 0.4.0
 
 - Save ignored build directories with `git config --local --add sap.include target`. `new`, `add` and `fork` use the saved list. Pass `--include` to replace it for one command or `--no-include` to skip it.
