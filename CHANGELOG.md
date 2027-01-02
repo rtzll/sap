@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+- `git sap new` and `fork` reject paths such as `../missing/../existing` before Git can overwrite files. They also check for stale or locked worktree registrations before creating or resetting a branch.
+- `--include` rechecks ignore rules and the source index just before registration. If the copied folder could become untracked in the new worktree, Sap stops.
+- Keep sharing files with separate work and personal Git identities. Sap checks branch and Git-directory `includeIf` rules, even inactive ones. If settings could change checkout behavior, `new` lets Git handle the checkout so it applies the right line endings and hooks. `fork`, `--include` and `warm` stop when Sap can’t verify the settings.
+- Sap respects Git’s `--end-of-options` and option values. You can use a name like `--print-path` as a literal folder name or lock reason.
+- `git sap doctor` distinguishes disabled prewarming from missing Git support and reports hook conflicts. `git sap cool` preserves your explicit `hook.sap-prewarm.enabled` setting, and `warm` works again with `enabled=yes`.
+
 ## 0.3.1
 
 - `git sap new` shares files with more Git options, including `-B`, `--track` and `--lock`. You can put the folder before or after `-b`.
