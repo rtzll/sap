@@ -150,9 +150,10 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
 
 // Find the destination in any form Git accepts, including detached adds.
 // Without -b, Git can name a branch after the folder or a remote branch.
-priv fn add_path(args: Vec<str>) -> Option<(view str, bool)> from { args } {
+priv fn add_path(args: Vec<str>) -> Option<(view str, bool, u64)> from { args } {
     let path: Option<u64> = .None
     let detach = false
+    let force = 0u64
     let i = 0u64
     while i < args.len() {
         let word: view str = args[i]
@@ -167,10 +168,13 @@ priv fn add_path(args: Vec<str>) -> Option<(view str, bool)> from { args } {
             if "--reason".starts_with(word) { i += 1 }
             else if "--detach".starts_with(word) { detach = true }
             else if word.len() > 5 && "--no-detach".starts_with(word) { detach = false }
+            else if "--force".starts_with(word) { force += 1 }
+            else if word.len() > 5 && "--no-force".starts_with(word) { force = 0 }
         } else {
             // -b and -B end a cluster such as -fb. The name can be attached.
             for n in 1..word.len() {
                 if word.byte(n) == 'd' { detach = true }
+                if word.byte(n) == 'f' { force += 1 }
                 if word.byte(n) != 'b' && word.byte(n) != 'B' { continue }
                 if n + 1 == word.len() { i += 1 }
                 break
@@ -178,12 +182,12 @@ priv fn add_path(args: Vec<str>) -> Option<(view str, bool)> from { args } {
         }
         i += 1
     }
-    .Some((args.get_view(path?)?, detach))
+    .Some((args.get_view(path?)?, detach, force))
 }
 
 priv fn check_branch_destination(args: Vec<str>, inferred: bool)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    if add_path(args) is .Some((path, detached)) {
+    if add_path(args) is .Some((path, detached, _)) {
         if detached { check_traversal(path)? }
         else { check_destination(path, inferred)? }
     }

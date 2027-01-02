@@ -176,6 +176,8 @@ Sap targets trusted local repositories on Apple Silicon Macs. It uses copy-on-wr
 
 Sap rejects a path like `../missing/../existing` if a directory before `..` is missing. Creating that directory could lead Git into an existing folder and overwrite files. Use the intended destination directly.
 
+Moving a folder by hand can leave a Git registration at its old path. Sap checks registrations under the same lock before creating or resetting a branch. Inspect `git sap list --porcelain` and use `git worktree repair` for a moved checkout. Git’s explicit override still works for `new`: `-f` for a missing registration or `-ff` if it is also locked. A force flag never permits overwriting an occupied folder.
+
 Git can create a branch before it rejects an occupied destination. For `new -b <branch> [<path> [<start-point>]]` and `new <path>`, Sap checks the path before preparation and again under the registration lock. If two Sap commands choose the same folder, the second discards its private stage and leaves its branch name available. An inferred path must be new. An explicit path can also be an empty directory. Sap rejects symlinks in either case. Other programs can still create the path. If that happens, check `git sap list` and `git branch --list` before retrying.
 
 Wait for `git sap new` or `git sap fork` to finish before starting an agent. Installation takes several renames. A crash or `SIGKILL` can leave a partial worktree or a `sap-stage-*` directory inside the source Git directory.

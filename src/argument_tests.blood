@@ -233,10 +233,10 @@ test "find the destination whenever Git could create a branch" {
                  "-f ../wt", "--guess-remote ../wt topic", "--reason why --lock ../wt", "--reas why -bx ../wt",
                  "--reason=why --lock ../wt", "--no-reason ../wt", "-b -d ../wt", "-bd ../wt", "-d --no-detach ../wt",
                  "--det --no-det ../wt", "-b x -- ../wt", "-- ../wt", "-b x --end-of-options ../wt", "../wt -- main"] {
-        assert add_path(line.split(" ")) is .Some(("../wt", false))
+        assert add_path(line.split(" ")) is .Some(("../wt", false, _))
     }
     for line in ["-d ../wt", "../wt main --detach", "-fd ../wt", "--det ../wt", "--no-detach -d ../wt"] {
-        assert add_path(line.split(" ")) is .Some(("../wt", true))
+        assert add_path(line.split(" ")) is .Some(("../wt", true, _))
     }
     for line in ["-b x", "--lock", "-b", "--reason", "--"] {
         assert add_path(line.split(" ")).is_none()

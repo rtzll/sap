@@ -287,6 +287,42 @@ test "simultaneous adds to one destination leave one branch and no private stage
     }
 }
 
+test "missing registrations protect refs until explicitly forced, twice for a lock" {
+    provide { std.sys.Host, std.os.Libc } {
+        for locked in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-stale-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            let _ = r.git(["branch", "old"])?
+            let _ = r.git(["commit", "--allow-empty", "-qm", "next"])?
+            let _ = r.git(["worktree", "add", "-d", "../wt"])?
+            if locked { let _ = r.git(["worktree", "lock", "--reason", "offline\nvolume", "../wt"])? }
+            std.sys.Fs.rename(tmp.join("wt")?, tmp.join("moved")?)?
+            let refs = r.git(["show-ref"])?
+            let list = r.git(["worktree", "list", "--porcelain", "-z"])?
+            for line in ["new -b trial ../wt", "new -B old .././wt/", "fork -b trial ../wt",
+                         "add --quiet ../wt", "new --lock --reason -ff -B old ../wt",
+                         "new -ff --no-force -B old -- ../wt"] {
+                assert r.reject("sap $line".split(" "))?.contains("registered")
+                assert r.git(["show-ref"])? == refs
+                assert r.git(["worktree", "list", "--porcelain", "-z"])? == list
+                assert !std.sys.Fs.exists(tmp.join("wt")?)?
+                assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+            }
+            if locked {
+                assert r.reject(["sap", "new", "-fB", "old", "../wt"])?.contains("locked")
+                assert r.git(["show-ref"])? == refs
+                let _ = r.git(["sap", "new", "-ffB", "old", "../wt"])?
+            } else {
+                let _ = r.git(["sap", "new", "--force", "-B", "old", "../wt"])?
+            }
+            assert r.rev("old")? == r.rev()?
+            assert r.at(tmp.join("wt")?).rev()? == r.rev()?
+            assert text(tmp.join("moved/file")?)? == "one\n"
+        }
+    }
+}
+
 test "a failed worktree add is never retried and only an unregistered stage is discarded" {
     provide { std.sys.Host, std.os.Libc } {
         let body = r#"if [ "$1" = worktree ] && [ "$2" = add ]; then
