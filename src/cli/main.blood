@@ -104,11 +104,29 @@ priv fn shortcut(branch: str, revision: Option<str>, forking: bool) -> (str, Dis
     (path, found)
 }
 
+// Git creates missing parents after checking the destination. Creating a
+// missing/.. prefix can turn an apparently absent path into an occupied one.
+// Ask the filesystem to walk the original spelling, including symlinks.
+priv fn check_traversal(raw: view str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let start = 0u64
+    while (try raw.find_from("/..", start)) is .Ok(at) {
+        start = at + 3
+        if start < raw.len() && raw.byte(start) != '/' { continue }
+        let prefix: view str = raw[..start]
+        let _ = std.sys.Fs.stat(prefix.to_owned()) catch {
+            std.sys.IoError { kind: .NotFound, .. } =>
+                fail Problem { why: "missing directory before '..' in worktree path: $raw" },
+            _ => ?,
+        }
+    }
+}
+
 // Git can create a branch before rejecting an occupied path. Only an
 // explicit path delegated to Git may reuse an existing empty directory.
 priv fn check_destination(raw: view str, require_new: bool, forking: bool = false)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if raw.is_empty() { fail Problem { why: "expected a worktree path" } }
+    check_traversal(raw)?
     // Both "link/" and "link/." make lstat follow the final symlink.
     // Leave parent components intact: folding ".." can change the path.
     let end = raw.len()
@@ -130,9 +148,9 @@ priv fn check_destination(raw: view str, require_new: bool, forking: bool = fals
     fail Problem { why: "$path already exists. Choose a different path with git sap new -b <branch> <path>." }
 }
 
-// Find the destination in any form Git accepts, unless it stays detached.
+// Find the destination in any form Git accepts, including detached adds.
 // Without -b, Git can name a branch after the folder or a remote branch.
-priv fn new_branch_path(args: Vec<str>) -> Option<view str> from { args } {
+priv fn add_path(args: Vec<str>) -> Option<(view str, bool)> from { args } {
     let path: Option<u64> = .None
     let detach = false
     let i = 0u64
@@ -160,13 +178,15 @@ priv fn new_branch_path(args: Vec<str>) -> Option<view str> from { args } {
         }
         i += 1
     }
-    if detach { return .None }
-    args.get_view(path?)
+    .Some((args.get_view(path?)?, detach))
 }
 
 priv fn check_branch_destination(args: Vec<str>, inferred: bool)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    if new_branch_path(args) is .Some(path) { check_destination(path, inferred)? }
+    if add_path(args) is .Some((path, detached)) {
+        if detached { check_traversal(path)? }
+        else { check_destination(path, inferred)? }
+    }
 }
 
 @derive(Copy)
