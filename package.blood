@@ -1,7 +1,7 @@
 Package {
     name: "sap"
     toolchain: "0.0.30"
-    version: "0.4.0"
+    version: "0.4.1"
     entry: "sap.main"
     caps: [.Env, .Fs, .Process, .Stdio, .Scheduler]
     test_caps: [.Clock]
