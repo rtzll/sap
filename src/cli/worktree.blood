@@ -288,7 +288,7 @@ priv fn recheck_clean(req: Request, common: str, dest: str, tree_at: str, trees:
 // Every publication, including later members of a batch, passes the same
 // checks under the registration lock.
 priv fn revalidate(req: Request, mut repo: Repo, stage: Stage, dest: str, dirs: Vec<str>,
-                   snapshot: Option<ForkState>, reused: Option<Vec<str>> = .None)
+                   snapshot: Option<ForkState>, reused: Option<Vec<str>> = .None, skipped_attrs: bool = false)
     needs { Checkout } fails { Problem, std.sys.IoError } {
     check_destination(req.path, true, !(req.contents is .Clean))?
     let (current, config) = if req.contents is .Clean {
@@ -310,6 +310,9 @@ priv fn revalidate(req: Request, mut repo: Repo, stage: Stage, dest: str, dirs: 
     }
     if reused.is_some() && (current.tree.is_none() || current.tree != repo.tree) {
         fail Problem { why: "checkout tree or replacement refs changed during preparation" }
+    }
+    if skipped_attrs && (attribute_override(config) || !no_external_attributes(repo)) {
+        fail Problem { why: "checkout attributes changed during preparation" }
     }
     if req.saved_includes && saved_includes(include_query())? != dirs {
         fail Problem { why: "local sap.include changed during preparation" }
@@ -342,6 +345,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
         let hit = spare.is_some()
         let snapshot: Option<ForkState> = .None
         let reused: Option<Vec<str>> = .None
+        let skipped_attrs = false
         let ready = match move spare {
             .Some((claimed, counts, probe)) => {
                 stage = move claimed
@@ -358,6 +362,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
                 let prepared = prepare(repo, stage, watcher, mut timings, purpose, req.start is .Revision(_),
                                        dirs.is_empty() && !(req.start is .Revision(_)))?
                 reused = move prepared.reused
+                skipped_attrs = prepared.skipped_attrs
                 prepared.counts
             },
         }
@@ -375,7 +380,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
         errdefer std.sys.Fs.close_quiet(move fd)
         // Another add may have won the path after preflight. Its .git
         // belongs to the winner, so our whole stage is still disposable.
-        revalidate(req, mut repo, stage, dest, dirs, snapshot, reused)?
+        revalidate(req, mut repo, stage, dest, dirs, snapshot, reused, skipped_attrs)?
         mark(mut timings, "revision")
         let mode = registration_mode(repo, hook)
         check_signal(watcher)?

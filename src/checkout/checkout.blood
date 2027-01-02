@@ -171,7 +171,13 @@ priv enum Preparation { Normal, WithIncludes }
 
 // Keep the verified inventory and Git response available to callers without
 // re-reading the index or running check-attr a second time.
-priv struct Prepared { counts: Counts, entries: Vec<Entry>, attrs: str, reused: Option<Vec<str>> }
+priv struct Prepared {
+    counts: Counts,
+    entries: Vec<Entry>,
+    attrs: str,
+    reused: Option<Vec<str>>,
+    skipped_attrs: bool,
+}
 
 priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut timings: Timer,
                 purpose: Preparation, other_tip: bool, reuse: bool = false)
@@ -205,7 +211,11 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         (move fresh, move paths)
     }
     mark(mut timings, "inventory")
-    let attrs = attributes(stage, entries)?
+    let skipped_attrs = reused && no_attributes(repo, entries)
+    let attrs = if skipped_attrs {
+        trace("no checkout attributes")
+        ""
+    } else { attributes(stage, entries)? }
     let policy = conversions(attrs)?
     mark(mut timings, "attributes")
     let ids = plan(donor, stage, entries, policy, mask, !enabled("SAP_NO_BULK"))?
@@ -275,5 +285,8 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         if job.method is .Directory { bulk += 1 }
     }
     let counts = Counts { shared: count, total: entries.len(), bulk }
-    Prepared { counts, entries: move entries, attrs: move attrs, reused: if reused { .Some(move trees) } else { .None } }
+    Prepared {
+        counts, entries: move entries, attrs: move attrs,
+        reused: if reused { .Some(move trees) } else { .None }, skipped_attrs,
+    }
 }

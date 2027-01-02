@@ -137,6 +137,7 @@ test "a branch matching the folder appears after preflight" {
             r.commit()?
             std.sys.Fs.create_dir("${r.dir}/cache")?
             put("${r.dir}/cache/data", "built")?
+            put("${r.dir}/.git/info/attributes", "")?
             r.env.insert("SOURCE", r.dir.clone())
             let body = r#"case " $* " in
     *" check-attr "*) "$REAL_GIT" -C "$SOURCE" branch topic HEAD~1 ;;

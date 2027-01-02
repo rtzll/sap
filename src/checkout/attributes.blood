@@ -1,0 +1,45 @@
+namespace sap
+
+// Git installations have different prefixes. Ask the same executable that
+// would run check-attr, alongside discovery. Older Git may lack this query.
+priv fn system_attributes(probe: bool) -> Option<str> needs { std.sys.Process } {
+    if !probe { return .None }
+    let path = one_line(capture(git(["var", "GIT_ATTR_SYSTEM"]), true) ?? return .None) ?? return .None
+    // Apple Git can also load Xcode's git-core/gitattributes while only
+    // reporting /etc/gitattributes. Limit the shortcut to known layouts.
+    if path != "/opt/homebrew/etc/gitattributes" && path != "/usr/local/etc/gitattributes" { return .None }
+    .Some(move path)
+}
+
+priv fn attribute_override(config: str) -> bool {
+    // The config query returns NUL-separated origin and key/value records.
+    // A false positive only costs a check-attr invocation.
+    config.contains("\0core.attributesfile\n") || config.contains("\0core.attributesfile\0")
+        || config.contains("\0attr.tree\n") || config.contains("\0attr.tree\0")
+}
+
+priv fn missing_attributes(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. })
+}
+
+priv fn no_external_attributes(repo: Repo) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(system) = repo.system_attrs else { return false }
+    let base = if std.sys.Env.var_bytes("XDG_CONFIG_HOME").is_some() {
+        std.sys.Env.var("XDG_CONFIG_HOME") ?? return false
+    } else {
+        let home = std.sys.Env.var("HOME") ?? return false
+        if !home.starts_with("/") { return false }
+        "$home/.config"
+    }
+    base.starts_with("/") && missing_attributes("$base/git/attributes") && missing_attributes(system)
+        && missing_attributes("${repo.common}/info/attributes")
+        && (repo.common == repo.admin || missing_attributes("${repo.admin}/info/attributes"))
+}
+
+priv fn no_attributes(repo: Repo, entries: Vec<Entry>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    for entry in entries {
+        let .Some(name) = std.path.file_name_view(entry.path) else { return false }
+        if std.text.eq_ignore_ascii_case(name, ".gitattributes") { return false }
+    }
+    no_external_attributes(repo)
+}

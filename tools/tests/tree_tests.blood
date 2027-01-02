@@ -1,5 +1,86 @@
 namespace tools
 
+test "checkout attributes outside a verified inventory still control the working bytes" {
+    provide { std.sys.Host, std.os.Libc } {
+        for location in ["none", "xdg", "home", "configured", "info", "nested", "unsupported", "apple",
+                         "tree", "late", "late-config"] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-tree-attrs-")?
+            defer tmp.close()?
+            let r = seed(tmp.path())?
+            let user = tmp.join("user")?
+            let xdg = tmp.join("xdg")?
+            std.sys.Fs.make_dir_all("$user/.config/git")?
+            std.sys.Fs.make_dir_all("$xdg/git")?
+            r.env.insert("HOME", user.clone())
+            r.env.insert("XDG_CONFIG_HOME", xdg.clone())
+            let rules = "file text eol=crlf\n"
+            match location {
+                "xdg" => put("$xdg/git/attributes", rules)?,
+                "home" => {
+                    let _ = r.env.remove("XDG_CONFIG_HOME")
+                    put("$user/.config/git/attributes", rules)?
+                },
+                "configured" => {
+                    put("$user/custom", rules)?
+                    let _ = r.git(["config", "core.attributesFile", "$user/custom"])?
+                },
+                "info" => put("${r.dir}/.git/info/attributes", rules)?,
+                "tree" => { let _ = r.git(["config", "attr.tree", "HEAD"])? },
+                "late-config" => put("$user/custom", rules)?,
+                "nested" => {
+                    put("${r.dir}/dir/.gitattributes", "tool text eol=crlf\n")?
+                    r.commit()?
+                },
+                _ => {},
+            }
+            r.env.insert("LOCATION", location.clone())
+            r.env.insert("SENTINEL", tmp.join("checked")?)
+            r.env.insert("TIP", r.rev()?)
+            r.env.insert("CUSTOM", "$user/custom")
+            // Simulate each layout on both Git versions. If the machine has
+            // system attributes in both prefixes, test the real fallback.
+            let system = if std.sys.Fs.exists("/opt/homebrew/etc/gitattributes")? {
+                "/usr/local/etc/gitattributes"
+            } else { "/opt/homebrew/etc/gitattributes" }
+            r.env.insert("SYSTEM_FILE", system.clone())
+            let eligible = !std.sys.Fs.exists(system)?
+            let late = location == "late" || location == "late-config"
+            if late && !eligible { continue }
+            let body = r#"case " $* " in
+    *" var GIT_ATTR_SYSTEM "*)
+        case "$LOCATION" in
+            unsupported) exit 1 ;;
+            apple) echo /etc/gitattributes ;;
+            *) echo "$SYSTEM_FILE" ;;
+        esac
+        exit 0 ;;
+    *" config --null --get-regexp "*)
+        if test "$LOCATION" = late-config; then
+            if test -f "$SENTINEL.config"; then
+                "$REAL_GIT" config core.attributesFile "$CUSTOM"
+            fi
+            touch "$SENTINEL.config"
+        fi ;;
+    *" check-attr "*) touch "$SENTINEL" ;;
+    *" -C . rev-parse "*" $TIP^{tree} "*)
+        if test "$LOCATION" = late; then echo 'file text eol=crlf' >.git/info/attributes; fi ;;
+esac"#
+            let out = intercept(r, tmp.path(), body)?
+            let skipped = eligible && (location == "none" || late)
+            assert out.status is .Code { code: 0 }
+            assert out.stderr.contains("no checkout attributes") == skipped
+            assert std.sys.Fs.exists(tmp.join("checked")?)? != skipped
+            if late && eligible { assert out.stderr.contains("checkout attributes changed") }
+            else { assert out.stderr.contains("sap: APFS:") }
+            compare(r, tmp.join("wt")?)?
+            if location == "nested" { assert text(tmp.join("wt/dir/tool")?)?.contains("\r\n") }
+            else if late || location == "xdg" || location == "home" || location == "configured" || location == "info" {
+                assert text(tmp.join("wt/file")?)? == "one\r\n"
+            }
+        }
+    }
+}
+
 test "a fully cloned tree requires every Git subtree" {
     provide { std.sys.Host, std.os.Libc } {
         for format in ["sha1", "sha256"] {
@@ -138,6 +219,7 @@ test "tree verification detects nested replacements even with an unchanged root 
                 let tip = r.rev("HEAD:dir")?
                 let tree = r.rev("HEAD^{tree}")?
                 if when != "before" {
+                    if when == "check-attr" { put("${r.dir}/.git/info/attributes", "")? }
                     r.env.insert("SOURCE", r.dir.clone())
                     r.env.insert("OLD", old.clone())
                     r.env.insert("TIP", tip.clone())

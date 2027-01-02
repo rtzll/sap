@@ -147,6 +147,7 @@ priv fn checkout_policy(text: str, worktree_file: bool, identity: (str, str) -> 
         let unsupported = !(boolean is .Some(false))
         match (key, value) {
             ("core.repositoryformatversion", _) => {},
+            ("core.attributesfile", _) | ("attr.tree", _) => {},
             // Remote URLs are shared. Branch and gitdir rules can switch in
             // either direction, so the target must be harmless in isolation.
             (_, _) if key.starts_with("includeif.hasconfig:remote.*.url:") && key.ends_with(".path") => {},
@@ -234,7 +235,7 @@ priv fn inspect_source(start: Start, tree_at: str = "", subtrees: Vec<str> = [])
         inspect(".", start, tree_at, subtrees)?,
         capture(git([
             "config", "--null", "--get-regexp", "--show-origin",
-            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks)|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",
+            "^(core\\.(repositoryformatversion|autocrlf|eol|hookspath|sparsecheckout|worktree|symlinks|attributesfile)|attr\\.tree|extensions\\.worktreeconfig|hook\\..+\\.event|hook\\.sap-prewarm\\.(command|enabled)|includeif\\..+\\.path|worktree\\.guessremote)$",
         ]))?,
     }
 }
@@ -260,7 +261,11 @@ priv fn source(start: Start = .Head, probe_tree: bool = false) -> (Repo, Warming
     }
     let probe = probe_tree && !(start is .Revision(_)) && !enabled("SAP_NO_INDEX_REUSE")
         && std.sys.Env.var_bytes("GIT_REPLACE_REF_BASE").is_none()
-    let (repo, config) = inspect_source(start, if probe { "HEAD" } else { "" })?
+    let ((repo, config), system) = all {
+        inspect_source(start, if probe { "HEAD" } else { "" })?,
+        system_attributes(probe),
+    }
+    if !attribute_override(config) { repo.system_attrs = move system }
     let approved: Vec<str> = []
     let warming = check_source(repo, config, mut approved)?
     repo.identities = move approved

@@ -1,5 +1,24 @@
 namespace sap
 
+test "external attributes require known absent system, user and repository files" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let repo = Repo { root: "/r", admin: "/r/.git", common: "/r/.git", commit: "", hooks: "",
+                          system_attrs: .Some("/system") }
+        std.sys.Env.Test.set("HOME", "/user")
+        assert no_external_attributes(repo)
+        std.sys.write_text("/system", "file text eol=crlf\n")?
+        assert !no_external_attributes(repo)
+        std.sys.Fs.remove("/system")?
+        std.sys.Fs.symlink("missing", "/system")?
+        assert !no_external_attributes(repo)
+        std.sys.Fs.remove("/system")?
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative")
+        assert !no_external_attributes(repo)
+        assert attribute_override("file:.git/config\0core.attributesfile\0")
+        assert attribute_override("file:.git/config\0attr.tree\nHEAD\0")
+    }
+}
+
 test "only SAP_TRACE=1 writes diagnostics and only to stderr" {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         trace("unset")

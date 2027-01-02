@@ -123,6 +123,7 @@ priv struct Repo {
     hooks: str,
     commit: str,
     tree: Option<str> = .None,
+    system_attrs: Option<str> = .None,
     // Exact contents accepted by Git's config parser during this checkout.
     identities: Vec<str> = [],
 }

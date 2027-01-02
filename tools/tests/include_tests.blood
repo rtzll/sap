@@ -54,6 +54,7 @@ test "explicit paths reuse discovery and still inspect the source before registr
         defer tmp.close()?
         let r = seed(tmp.path())?
         let log = tmp.join("inspections")?
+        put("${r.dir}/.git/info/attributes", "")?
         r.env.insert("INSPECTIONS", log.clone())
         let out = intercept(r, tmp.path(), r#"case " $* " in
     *" -C . rev-parse "*) echo inspect >>"$INSPECTIONS" ;;
