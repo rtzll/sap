@@ -73,14 +73,25 @@ priv fn batch_paths(repo: Repo, names: Vec<str>, stage: Stage) -> Vec<str>
 
 // Only clone a finished private snapshot. No agent can have changed it
 // through an earlier checkout; no Git metadata from the donor is copied.
-priv fn copy_snapshot(repo: Repo, source: Stage) -> Stage
-    needs { Checkout } fails { Problem, std.sys.IoError } {
+priv fn copy_snapshot(repo: Repo, source: Stage, watcher: std.sys.SignalWatcher) -> Stage
+    needs { Checkout } fails { Problem, std.sys.IoError, Cancelled } {
     let copy = scratch(repo)?
     errdefer discard(copy)
-    let tree = open_dir(source.tree) ?? fail Problem { why: "cannot open fork snapshot" }
-    defer tree.close_quiet()
-    clone_fd(tree.raw_fd(), copy.tree) catch {
-        std.os.Errno { code } => fail Problem { why: "cannot clone fork snapshot (errno $code)" },
+    if enabled("SAP_NO_BULK") {
+        // Walk only the finished private tree. Its links have already passed
+        // fork checks, including tracked links to unstaged deletions.
+        let donor = repo.clone()
+        donor.root = source.tree.clone()
+        std.sys.Fs.create_dir(copy.tree)?
+        let (plan, ends) = plan_includes(donor, ["."], std.sys.Fs.stat(copy.tree)?, watcher)?
+        let (count, _) = copy_include_levels(donor, copy, mut plan, ends, watcher)?
+        trace("copied fork snapshot individually ($count files)")
+    } else {
+        let tree = open_dir(source.tree) ?? fail Problem { why: "cannot open fork snapshot" }
+        defer tree.close_quiet()
+        clone_fd(tree.raw_fd(), copy.tree) catch {
+            std.os.Errno { code } => fail Problem { why: "cannot clone fork snapshot (errno $code)" },
+        }
     }
     if !clone_file(source.index, copy.index)? { fail Problem { why: "cannot clone fork index" } }
     move copy
@@ -107,7 +118,7 @@ priv fn publish_batch(args: Vec<str>, dirs: Vec<str>, saved: bool, contents: Con
     let snapshot = Option.Some(move state)
     for _ in 1..paths.len() {
         check_signal(watcher)?
-        let copy = copy_snapshot(repo, stages[0])?
+        let copy = copy_snapshot(repo, stages[0], watcher)?
         stages.push(move copy)
     }
     mark(mut timings, "fork-copies")
