@@ -1,0 +1,161 @@
+namespace tools
+
+// Copy the entire starting repo so both sides have identical object IDs,
+// configuration and dirty files even when the test straddles a clock tick.
+priv fn twins(base: str, format: str) -> (Run, Run)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, Fault } {
+    let git = seed("$base/git", format)?
+    put("${git.dir}/file", "two\n")?
+    put("${git.dir}/dir/binary", "a\0b\0c")?
+    git.commit()?
+    let _ = git.git(["branch", "old", "HEAD~1"])?
+    put("${git.dir}/file", "staged\n")?
+    let _ = git.git(["add", "file"])?
+    put("${git.dir}/file", "working\n")?
+    put("${git.dir}/dir/new\nfile", "untracked")?
+    std.sys.Fs.create_dir("${git.dir}/cache")?
+    put("${git.dir}/cache/data", "ignored")?
+    let _ = execute(git.command("/bin/cp", ["-R", "$base/git", "$base/sap"]))?
+    (git.at("$base/sap/original repo"), move git)
+}
+
+priv fn permissions(path: str, prefix: str, mut modes: Map<str, u16>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(path)? {
+        let name = "$prefix${entry.name}"
+        if name == ".git" { continue }
+        let child = "$path/${entry.name}"
+        let st = std.sys.Fs.lstat(child)?
+        modes.insert(name.clone(), st.mode & 0o7777)
+        if st.kind is .Dir { permissions(child, "$name/", mut modes)? }
+    }
+}
+
+priv fn same_checkout(sap: Run, git: Run, label: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError, Fault } {
+    std.r#test.assert_eq("$label files", contents(sap.dir)?, contents(git.dir)?)
+    let actual = Map.new<str, u16>()
+    let expected = Map.new<str, u16>()
+    permissions(sap.dir, "", mut actual)?
+    permissions(git.dir, "", mut expected)?
+    expected.for_each() { name, mode =>
+        std.r#test.assert_eq("$label mode of $name", actual.get(name) ?? 0xffff, mode)
+    }
+    std.r#test.assert_eq("$label entry count", actual.len(), expected.len())
+    let queries: Vec<Vec<str>> = [
+        ["rev-parse", "HEAD"], ["branch", "--show-current"], ["ls-files", "--stage", "-z"],
+        ["status", "--porcelain=v2", "--branch", "--ignored", "-uall", "-z"],
+        ["config", "--null", "--list", "--includes"],
+    ]
+    for args in queries {
+        std.r#test.assert_eq("$label ${args[0]}", sap.git(args.clone())?, git.git(args.clone())?)
+    }
+}
+
+priv fn same_registration(sap: Run, git: Run, base: str, label: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError, Fault } {
+    std.r#test.assert_eq("$label refs", sap.git(["show-ref"])?, git.git(["show-ref"])?)
+    let list: Vec<str> = ["worktree", "list", "--porcelain", "-z"]
+    let actual = sap.git(list.clone())?.replace("$base/sap/", "ROOT/")
+    let expected = git.git(list.clone())?.replace("$base/git/", "ROOT/")
+    std.r#test.assert_eq("$label registration", actual, expected)
+    assert matching("${sap.dir}/.git", "sap-stage-")?.is_empty()
+}
+
+test "differential new matches native Git through branch changes, delegation and checkout hooks" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-differential-")?
+        defer tmp.close()?
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let (sap, git) = twins(base, "sha1")?
+        let cases = [
+            ("topic", "../topic -b topic --track main", true),
+            ("detached", "-d ../detached HEAD~1", true),
+            ("reset", "--lock -B old ../reset", true),
+            ("literal", "--lock --reas --print-path -b literal --end-of-options ../literal", false),
+            ("windows", "-b windows ../windows", false),
+            ("hook", "-b hook ../hook", false),
+        ]
+        for (dir, line, shared) in cases {
+            for r in [sap.clone(), git.clone()] {
+                if dir == "windows" {
+                    put("${r.dir}/.git/extra", "[core]\n\tautocrlf = true\n")?
+                    let _ = r.git(["config", "includeIf.onbranch:windows.path", "extra"])?
+                }
+                if dir == "hook" {
+                    let _ = r.git(["config", "--unset", "includeIf.onbranch:windows.path"])?
+                    script("${r.dir}/.git/hooks/post-checkout", r#"echo "$@" >>hook-calls; mkdir cache; echo built >cache/data"#)?
+                }
+            }
+            let _ = git.git("worktree add $line".split(" "))?
+            let log = sap.trace("sap new $line".split(" "))?
+            std.r#test.assert_eq("$line APFS", log.contains("sap: APFS:"), shared)
+            let dest = sap.at("$base/sap/$dir")
+            same_checkout(dest, git.at("$base/git/$dir"), line)?
+            same_registration(sap, git, base, line)?
+            if dir == "windows" { assert text("${dest.dir}/file")? == "two\r\n" }
+            if dir == "hook" { assert text("${dest.dir}/hook-calls")?.lines().len() == 1 }
+        }
+        same_checkout(sap, git, "source")?
+    }
+}
+
+test "differential fork and include match Git with the requested edits replayed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-differential-fork-")?
+        defer tmp.close()?
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let (sap, git) = twins(base, "sha256")?
+        for (dir, action) in [("clean", "new"), ("tracked", "fork"), ("all", "fork --untracked")] {
+            let _ = git.git(["worktree", "add", "-b", dir.clone(), "../$dir"])?
+            let expected = git.at("$base/git/$dir")
+            if dir != "clean" {
+                put("${expected.dir}/file", "staged\n")?
+                let _ = expected.git(["add", "file"])?
+                put("${expected.dir}/file", "working\n")?
+                // Fork preserves local permissions, including the fixture's
+                // 0600 files. Git stores only the executable bit.
+                for path in [".gitignore", "file", "keep", "dir/tool", "dir/binary"] {
+                    let mode = std.sys.Fs.stat("${git.dir}/$path")?.mode
+                    chmod("${expected.dir}/$path", (mode & 0o777).to_u32())?
+                }
+            }
+            if dir == "all" { put("${expected.dir}/dir/new\nfile", "untracked")? }
+            std.sys.Fs.create_dir("${expected.dir}/cache")?
+            put("${expected.dir}/cache/data", "ignored")?
+            let line = "$action -b $dir ../$dir --include=cache"
+            let log = sap.trace("sap $line".split(" "))?
+            assert log.contains("sap: APFS:")
+            same_checkout(sap.at("$base/sap/$dir"), expected, line)?
+            same_registration(sap, git, base, line)?
+        }
+        same_checkout(sap, git, "fork source")?
+    }
+}
+
+// Native Git can move refs before rejecting the path. For unsafe additions
+// the reference is the original state, even when Git itself would succeed.
+test "differential safety preserves the original state across rejected adds" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-differential-refusal-")?
+        defer tmp.close()?
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let (sap, git) = twins(base, "sha1")?
+        for side in ["sap", "git"] {
+            let r = sap.at("$base/$side/original repo")
+            let _ = r.git(["worktree", "add", "--lock", "-d", "../offline"])?
+            std.sys.Fs.rename("$base/$side/offline", "$base/$side/moved")?
+        }
+        let index = std.sys.Fs.read("${sap.dir}/.git/index")?
+        for line in ["new -B old ../missing/../moved", "new -fbtrial ../offline",
+                     "new --lock --reas --print-path -B old ../offline", "fork -b trial ../offline"] {
+            let _ = sap.reject("sap $line".split(" "))?
+            assert std.sys.Fs.read("${sap.dir}/.git/index")? == index
+            assert !std.sys.Fs.exists("$base/sap/missing")? && !std.sys.Fs.exists("$base/sap/offline")?
+            assert contents("$base/sap/moved")? == contents("$base/git/moved")?
+            same_registration(sap, git, base, line)?
+        }
+        same_checkout(sap, git, "rejected source")?
+    }
+}
