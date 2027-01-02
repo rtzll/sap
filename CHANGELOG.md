@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Save ignored build directories with `git config --local --add sap.include target`. `new`, `add` and `fork` use the saved list. Pass `--include` to replace it for one command or `--no-include` to skip it.
 - Create several worktrees from one snapshot with `git sap fork -b try/one -b try/two`. Each starts with the same staged and unstaged changes. `--print-path` prints the paths in order after all succeed. If registration stops partway through, Sap keeps and lists completed worktrees.
 - Run `git sap stats` to see logical size, disk allocation, private bytes and shared references across APFS worktrees, including ignored builds. Sap counts hard links once and reports allocation it can’t classify separately.
+- On case-sensitive volumes with `core.ignorecase=false`, Sap now accepts a new worktree path that differs only by case from a live worktree.
 
 ## 0.3.2
 

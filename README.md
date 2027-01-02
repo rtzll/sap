@@ -17,7 +17,7 @@ git sap --version
 
 You can also [build from source](#build-on-macos). If you're switching from a manual installation, run `git sap cool` in any repositories you prewarmed first. Check `type -a git-sap` for an older copy on your `PATH`.
 
-The examples using saved directories, multiple branches in one `fork`, and `stats` require the development build. With 0.3.2, run `fork` once per branch and pass `--include` each time.
+Saved directories, multiple branches in one `fork`, and `stats` require Sap 0.4.0 or later. To update an existing Homebrew installation, run `brew upgrade rtzll/tap/git-sap`.
 
 ## Try it
 
