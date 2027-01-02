@@ -308,7 +308,8 @@ priv fn revalidate(req: Request, mut repo: Repo, stage: Stage, dest: str, dirs: 
         let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
         fail Problem { why: "$rev moved during preparation" }
     }
-    if reused.is_some() && (current.tree.is_none() || current.tree != repo.tree) {
+    if current.replacements != repo.replacements
+        || reused.is_some() && (current.tree.is_none() || current.tree != repo.tree) {
         fail Problem { why: "checkout tree or replacement refs changed during preparation" }
     }
     if skipped_attrs && (attribute_override(config) || !no_external_attributes(repo)) {

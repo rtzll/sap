@@ -124,6 +124,7 @@ priv fn spare_inventory(commit: str, stage: Stage, mask: u16, fields: Vec<view s
 
 priv fn validate_spare(repo: Repo, stage: Stage, mask: u16) -> Counts
     needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    if !repo.replacements.is_empty() { fail Problem { why: "replacement refs can change spare contents" } }
     let .Some(info) = small_text("${stage.dir}/ready") else { fail Problem { why: "invalid spare record" } }
     let fields = info.split_views(" ")
     let (entries, counts) = spare_inventory(repo.commit, stage, mask, fields)?

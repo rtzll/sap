@@ -169,6 +169,30 @@ priv fn attributes(stage: Stage, entries: Vec<Entry>) -> str
 @derive(Copy)
 priv enum Preparation { Normal, WithIncludes }
 
+// read-tree records a replaced blob's original ID. Its original bytes can
+// still pass the clone hash check, so have checkout-index write these paths.
+priv fn replaced_paths(refs: str, entries: Vec<Entry>, index: [u8], width: u64, mut policy: Policy)
+    fails { Problem } {
+    let invalid = Problem { why: "unexpected Git replacement ref" }
+    let lines = refs.strip_suffix("\n") ?? fail invalid
+    let names = Set.new<str>()
+    for line in lines.split("\n") {
+        let pair = line.split_views(" ")
+        if pair.len() != 2 { fail invalid }
+        for id in pair {
+            let bytes: [u8] = id
+            if bytes.len() != width * 2 { fail invalid }
+            for b in bytes { if hex_nibble(b).is_none() { fail invalid } }
+        }
+        let _ = names.insert_str_view(pair[0])
+    }
+    for e in entries {
+        if names.contains(std.enc.hex_str(object_id(e, index, width))) {
+            let _ = policy.checkout.insert_str_view(e.path)
+        }
+    }
+}
+
 // Keep the verified inventory and Git response available to callers without
 // re-reading the index or running check-attr a second time.
 priv struct Prepared {
@@ -217,6 +241,7 @@ priv fn prepare(repo: Repo, stage: Stage, watcher: std.sys.SignalWatcher, mut ti
         ""
     } else { attributes(stage, entries)? }
     let policy = conversions(attrs)?
+    if !repo.replacements.is_empty() { replaced_paths(repo.replacements, entries, index, width, mut policy)? }
     mark(mut timings, "attributes")
     let ids = plan(donor, stage, entries, policy, mask, !enabled("SAP_NO_BULK"))?
     let workers = std.num.min(std.tasks.Tasks.width(), ids.len())

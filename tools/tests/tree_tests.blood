@@ -1,5 +1,77 @@
 namespace tools
 
+test "a missing replacement blob fails even with a matching donor" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-missing-replacement-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let original = r.rev("HEAD:file")?
+        put("${r.dir}/distinct", "replacement\n")?
+        let id = r.git(["hash-object", "-w", "distinct"])?.trim()
+        let _ = r.git(["replace", original.clone(), id.clone()])?
+        std.sys.Fs.remove("${r.dir}/.git/objects/${id[..2]}/${id[2..]}")?
+        let git = execute(r.command("git", ["worktree", "add", "-d", "../reference"]), true)?
+        let sap = execute(r.command("git", ["sap", "new", "-d", "../wt"]), true)?
+        assert git.status == sap.status && git.stderr.contains(id) && sap.stderr.contains(id)
+        assert !sap.stderr.contains("sap: APFS:") && matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
+test "a replacement blob needs Git even when the donor still matches the index" {
+    provide { std.sys.Host, std.os.Libc } {
+        for backend in ["files", "reftable"] {
+            for mode in ["ordinary", "disabled", "explicit", "custom", "late", "include"] {
+                let tmp = std.r#test.TempDir.with_prefix("sap-blob-replace-")?
+                defer tmp.close()?
+                let r = seed(tmp.path(), if backend == "files" { "sha1" } else { "sha256" })?
+                if backend == "reftable" { let _ = r.git(["refs", "migrate", "--ref-format=reftable"])? }
+                let old = r.rev("HEAD:file")?
+                put("${r.dir}/file", "two\n")?
+                put("${r.dir}/dir/also", "two\n")?
+                for i in 0..4u64 { put("${r.dir}/dir/keep$i", "unchanged")? }
+                r.commit()?
+                let tip = r.rev("HEAD:file")?
+                let before = digest("${r.dir}/.git/index")?
+                if mode == "custom" { r.env.insert("GIT_REPLACE_REF_BASE", "refs/alternate/") }
+                if mode == "disabled" || mode == "late" { r.env.insert("SAP_NO_INDEX_REUSE", "1") }
+                if mode == "late" {
+                    r.env.insert("SOURCE", r.dir.clone())
+                    r.env.insert("OLD", old.clone())
+                    r.env.insert("TIP", tip.clone())
+                    let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" diff-index "*)
+        "$REAL_GIT" "$@"
+        "$REAL_GIT" -C "$SOURCE" replace "$TIP" "$OLD"
+        exit 0 ;;
+esac"#)?
+                    assert out.status is .Code { code: 0 } && out.stderr.contains("replacement refs changed")
+                } else {
+                    let _ = r.git(["replace", tip.clone(), old.clone()])?
+                    let _ = r.git(["pack-refs", "--all"])?
+                    let args: Vec<str> = ["sap", "new", "-d", "../wt"]
+                    if mode == "explicit" { args.push(r.rev()?) }
+                    if mode == "include" {
+                        r.env.insert("GIT_TRACE", "1")
+                        std.sys.Fs.create_dir("${r.dir}/cache")?
+                        put("${r.dir}/cache/data", "build")?
+                        args.append_move(["--include", "cache"])
+                    }
+                    let log = r.trace(move args)?
+                    assert !log.contains("verified source index")
+                    assert log.contains("sap: APFS:") == (mode != "custom")
+                }
+                assert text(tmp.join("wt/file")?)? == "one\n" && text(tmp.join("wt/dir/also")?)? == "one\n"
+                assert text("${r.dir}/file")? == "two\n" && digest("${r.dir}/.git/index")? == before
+                if mode == "include" {
+                    assert text(tmp.join("wt/cache/data")?)? == "build"
+                    std.sys.Fs.remove_tree(tmp.join("wt/cache")?)?
+                }
+                compare(r, tmp.join("wt")?)?
+            }
+        }
+    }
+}
+
 test "GIT_INDEX_VERSION takes precedence over a matching v2 inventory" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("sap-index-version-")?

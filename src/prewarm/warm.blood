@@ -261,6 +261,7 @@ priv fn warm(branch: str, slots: u64 = 1) -> u8 needs { Checkout } fails { Probl
         fail Problem { why: "expected an existing local branch. Try git sap warm main." }
     }
     let (repo, settings) = source()?
+    if !repo.replacements.is_empty() { fail Problem { why: "cannot prewarm with replacement refs" } }
     if prewarm_problem(settings)? is .Some(why) { fail Problem { why: "prewarming $why" } }
     let root = pool_dir(repo)
     let fresh = !std.sys.Fs.exists(root)?

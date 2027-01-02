@@ -123,12 +123,14 @@ priv struct Repo {
     hooks: str,
     commit: str,
     tree: Option<str> = .None,
+    replacements: str = "",
     system_attrs: Option<str> = .None,
     // Exact contents accepted by Git's config parser during this checkout.
     identities: Vec<str> = [],
 }
 
-priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "", subtrees: Vec<str> = []) -> Repo
+priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "", subtrees: Vec<str> = [],
+                check_refs: bool = false) -> Repo
     needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let cmd = git(["-C", dir.clone()])
     let spec = match start {
@@ -149,8 +151,8 @@ priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "", subtrees: Vec
     // Let Git enumerate replacements on every ref backend. Replacing a
     // subtree can change checkout bytes without changing the root tree ID.
     // Only internal HEAD or a previously resolved commit goes before --verify.
+    if check_refs { cmd.args.push("--glob=refs/replace/*") }
     if !tree_at.is_empty() {
-        cmd.args.push("--glob=refs/replace/*")
         for id in subtrees { cmd.args.push("$id^{tree}") }
         cmd.args.push("$tree_at^{tree}")
     }
@@ -163,10 +165,16 @@ priv fn inspect(dir: str, start: Start = .Head, tree_at: str = "", subtrees: Vec
     let info = captured(move result, start is .Revision(_))?
     let fields = info.split_views("\n")
     let last = if tree_at.is_empty() { 4u64 } else { 5 + subtrees.len() }
-    if !tree_at.is_empty() && fields.len() > last + 2 {
+    if check_refs && fields.len() > last + 2 {
         // Extra lines may also come from a path containing a newline.
         // Parse the ordinary response with its own strict length check.
-        return inspect(dir, start)?
+        let plain = inspect(dir, start)?
+        // rev-parse lists only the new IDs. Pin both sides of the mapping
+        // and leave all tree traversal to Git when any replacement exists.
+        plain.replacements = capture(git(["-C", dir.clone(), "for-each-ref",
+            "--format=%(refname:lstrip=2) %(objectname)", "refs/replace/"]), quiet)?
+        if plain.replacements.is_empty() { fail Problem { why: "replacement refs changed during discovery" } }
+        return move plain
     }
     if fields.len() != last + 2 || !fields[last + 1].is_empty() || fields[0].is_empty()
         || !fields[1].starts_with("/") || !fields[2].starts_with("/") || !fields[3].starts_with("/")

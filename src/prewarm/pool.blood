@@ -177,6 +177,7 @@ priv fn maintain(root: str, watched: str, watcher: std.sys.SignalWatcher)
     needs { Checkout } fails { Problem, std.sys.IoError, Cancelled } {
     maintain_with(root, watched, watcher, { =>
         let (repo, settings) = source()?
+        if !repo.replacements.is_empty() { fail Problem { why: "cannot prewarm with replacement refs" } }
         (move repo, active_watch(root, settings))
     }, { ref => branch_tip(ref)? }) { repo, stage, other_tip =>
         let timings = timer(false)

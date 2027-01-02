@@ -115,6 +115,8 @@ Sap checks the default hooks directory or an absolute `core.hooksPath` before pr
 
 Sap uses the last value of `core.autocrlf`, `core.eol`, `core.sparseCheckout` and `worktree.guessRemote`. For example, a repository can turn off a global `core.autocrlf` setting and still share files.
 
+With `git replace`, the index can retain a blob’s original ID even though Git checks out different bytes. Sap asks Git to read the tree and write all paths that reference a replaced blob. It checks the replacement refs again under the registration lock. While replacement refs exist, Sap skips prewarming and discards any spare it claims. If an older Sap built spares with replacements active, run `git sap cool` before removing those refs. With a custom `GIT_REPLACE_REF_BASE`, Git handles ordinary checkouts; operations that require Sap’s copying stop.
+
 You can keep separate work and personal identities with `includeIf`. For `onbranch`, `gitdir` and `gitdir/i` rules, Sap checks the included files even when a rule is inactive in the source. It allows sharing when those files set only `user.name`, `user.email` or `user.signingKey`. Git decides which identity applies in each worktree.
 
 Sap checks up to 16 such rules. Each target must be a readable, regular UTF-8 file of at most 8 KiB. Sap resolves absolute paths, `~/` and paths relative to the declaring file. It asks Git to parse the contents without following nested includes. Before registration it reads the files again under the lock. Only byte-identical contents can reuse a parse from the same checkout.
