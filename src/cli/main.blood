@@ -9,6 +9,7 @@ git sap — Copy-on-write Git worktrees for macOS
   git sap new -b <branch> --from <start-point> [--include <dir>]...
   git sap new [--detach] <path> [<start-point>] [--include <dir>]...
   git sap fork -b <branch> [<path>] [--untracked] [--include <dir>]...
+  git sap fork -b <branch> -b <branch> ... [--untracked] [--include <dir>]...
   git sap fork --detach <path> [--untracked] [--include <dir>]...
   git sap list [--porcelain] [-z]
   git sap remove [--force] <path>
@@ -32,6 +33,8 @@ stdout after a successful checkout. For example:
   dir=$(git sap new -b fix --print-path) && cd "$$dir"
 
 fork starts at HEAD with a separate copy of the index and working files.
+Repeat -b without paths to create siblings from the same snapshot.
+--print-path prints one path per branch in order after all succeed.
 Use --untracked to also copy non-ignored untracked files. Check for secrets.
 Pause edits first. Fork needs a new path outside the source and never
 falls back to a clean checkout.
@@ -431,6 +434,11 @@ priv fn add(move words: Vec<str>, forking: bool = false) -> u8 needs { Checkout 
         return 0
     }
     let timings = timer(enabled("SAP_PROFILE"))
+    if forking && args.len() >= 4 && args[0] == "-b" && args[2] == "-b" {
+        let defaults = dirs.is_empty() && !form.no_include
+        if defaults { dirs = saved_includes()? }
+        return batch_fork(args, dirs, defaults && !dirs.is_empty(), contents, print_path, timings)?
+    }
     let found: Discovery = .Pending
     let inferred = args[0] == "-b" && args.len() == 2
     if inferred {

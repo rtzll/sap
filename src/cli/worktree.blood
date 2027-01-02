@@ -247,6 +247,34 @@ priv fn registered(repo: Repo, stage: Stage, dest: str, args: Vec<str>, mode: Wo
     0
 }
 
+// Every publication, including later members of a batch, passes the same
+// checks under the registration lock.
+priv fn revalidate(req: Request, mut repo: Repo, stage: Stage, dest: str, dirs: Vec<str>,
+                   snapshot: Option<ForkState>)
+    needs { Checkout } fails { Problem, std.sys.IoError } {
+    check_destination(req.path, true, !(req.contents is .Clean))?
+    if !req.detached { check_registration(repo.common, req.path, 0)? }
+    if !(req.contents is .Clean) && std.sys.Fs.resolve(req.path.to_owned())? != dest {
+        fail Problem { why: "destination moved during fork" }
+    }
+    let (current, config) = if snapshot is .Some(state) {
+        recheck_fork(repo, state, req.contents)?
+    } else {
+        if req.start is .InferBranch { check_inferred_branch(dest)? }
+        inspect_source(req.start)?
+    }
+    let _ = check_source(current, config, mut repo.identities, dest)?
+    if current.hooks != repo.hooks { fail Problem { why: "hooks directory changed during preparation" } }
+    if current.commit != repo.commit {
+        let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
+        fail Problem { why: "$rev moved during preparation" }
+    }
+    if req.saved_includes && saved_includes()? != dirs {
+        fail Problem { why: "local sap.include changed during preparation" }
+    }
+    if !dirs.is_empty() { check_include_ignored(current, stage, dirs)? }
+}
+
 priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.SignalWatcher,
                move found: Discovery, started: Timer)
     -> u8 needs { Checkout }
@@ -301,28 +329,7 @@ priv fn create(req: Request, args: Vec<str>, dirs: Vec<str>, watcher: std.sys.Si
         errdefer std.sys.Fs.close_quiet(move fd)
         // Another add may have won the path after preflight. Its .git
         // belongs to the winner, so our whole stage is still disposable.
-        check_destination(req.path, true, !(req.contents is .Clean))?
-        if !req.detached { check_registration(repo.common, req.path, 0)? }
-        let (current, config) = if snapshot is .Some(state) {
-            if std.sys.Fs.resolve(req.path.to_owned())? != dest {
-                fail Problem { why: "destination moved during fork" }
-            }
-            recheck_fork(repo, state, req.contents)?
-        } else {
-            if req.start is .InferBranch { check_inferred_branch(dest)? }
-            inspect_source(req.start)?
-        }
-        let _ = check_source(current, config, mut repo.identities, dest)?
-        if current.hooks != repo.hooks { fail Problem { why: "hooks directory changed during preparation" } }
-        if current.commit != repo.commit {
-            let rev: view str = if req.start is .Revision(name) { name } else { "HEAD" }
-            fail Problem { why: "$rev moved during preparation" }
-        }
-        // The source index and shared ignore rules can change during copying.
-        if req.saved_includes && saved_includes()? != dirs {
-            fail Problem { why: "local sap.include changed during preparation" }
-        }
-        if !dirs.is_empty() { check_include_ignored(current, stage, dirs)? }
+        revalidate(req, mut repo, stage, dest, dirs, snapshot)?
         mark(mut timings, "revision")
         let mode = registration_mode(repo, hook)
         check_signal(watcher)?

@@ -23,7 +23,7 @@ For `just install`, the default prefix is `~/.local`. In Zsh, add `fpath=("$HOME
 
 ### Scripting and diagnostics
 
-`git sap new`, `git sap add` and `git sap fork` accept `--print-path` with the checkout forms in `git sap -h`. The flag reserves stdout for a single absolute path and newline. Check for exit status zero before using the path. Git and hook output on stdout is suppressed, and diagnostics on stderr remain visible. Sap rejects paths with line breaks and options for which it cannot determine the destination.
+`git sap new`, `git sap add` and `git sap fork` accept `--print-path` with the checkout forms in `git sap -h`. The flag reserves stdout for one absolute path per line, in branch order. Check for exit status zero before using the paths. Git and hook output on stdout is suppressed, and diagnostics on stderr remain visible. Sap rejects paths with line breaks and options for which it cannot determine the destination.
 
 `git sap doctor` reports the Git and Sap versions, the worktree's filesystem and whether its Git directory shares the volume. It checks named hook support and counts spares marked ready for the watched branch tip. A checkout validates the spare again. Optional prewarming can be unavailable while regular checkouts still work.
 
@@ -61,7 +61,11 @@ git sap fork -b try/index ../index --include target
 git sap fork --detach ../scratch --untracked
 ```
 
-Each invocation copies the worktree you ran it from. Run it again from the same source to give another agent an independent starting point. `-b` creates a fresh branch and uses the same folder naming as `new`. `--detach` (or `-d`) requires a path. Choose a new folder outside the source and Git directories on the same APFS volume. `--from`, other start points, existing branches and prewarmed spares don't apply.
+Each invocation copies the worktree you ran it from. `-b` creates a fresh branch and uses the same folder naming as `new`. `--detach` (or `-d`) requires a path. Choose a new folder outside the source and Git directories on the same APFS volume. `--from`, other start points, existing branches and prewarmed spares don't apply.
+
+For several agents, run `git sap fork -b try/one -b try/two -b try/three`. Sap checks the names and sibling paths first, prepares the index, working files and selected builds once, then clones the private tree and index for the other branches. Sap rechecks the source files and index under the lock before the first registration. Later edits leave those copies alone. Sap still checks HEAD, configuration, hooks, ignore rules and the destination before each registration.
+
+A late failure stops the batch and lists completed worktrees on stderr. Sap discards unused copies and keeps any uncertain installation for inspection. Git may have created a branch before failing. Inspect `git branch`, `git sap list` and any reported stage before retrying.
 
 1. **Staged changes.** [Fork preparation](../src/checkout/fork.blood) asks Git for the paths, modes and object IDs in the current index. Sap writes a [private v2 index](../src/checkout/index.blood) with empty stat fields while it clones the working files. It hands records the writer cannot encode to `git update-index --index-info`. Git reads the private index back, checks attributes and local blob availability, and compares both cached diffs with intent-to-add entries hidden. These checks use an empty private worktree so Git never sees a partial copy. Sap never stages working bytes, runs a stash or creates a commit.
 2. **Working files.** Sap can clone an entire directory if it contains at least four selected regular files and every entry at every level matches the selected paths and metadata. One extra file, even an ignored one, rules out that directory. Sap then tries its children independently and clones remaining files from open descriptors. This preserves further edits to staged files, including binary files and executable-bit changes. It recreates direct relative symlinks and leaves deleted files absent. Empty directories are omitted. Directories use the source permissions subject to your umask.
@@ -285,7 +289,7 @@ The optional [Tear tests](../cli.tear.ts) create a disposable repository per tri
 
 - `sap-worktrees` makes `feature/auth` and `feature-auth` compete for one folder. It mixes `new`, `add`, edits, restores, removals and reopens.
 - `sap-branches` uses `--include` with three start points: the default `HEAD`, `--from origin/main` and an explicit path at `HEAD~1`. It moves the remote-tracking ref and edits ignored files in either worktree. Reopening must preserve the branch tip and upstream while `--include` copies the current source files. A missing directory must leave no branch, destination or private stage.
-- `sap-forks` mixes edits, staging, restores, removals and repeated forks into three paths. The edited folder has four tracked files and an untracked sibling, so `--untracked` makes the whole folder eligible for cloning. After each step the model compares the staged, working and untracked bytes in every checkout. It checks that a successful or rejected fork leaves the source index byte-for-byte unchanged.
+- `sap-forks` mixes edits, staging, restores, removals, detached forks and batches of two or three branches. After each step the model checks staged, working and untracked bytes, saved builds and opt-outs, branch names and the source index. A collision must leave no extra branches or worktrees.
 - `sap-config` changes a destination-only include between identity settings, CRLF conversion, a nested include and a missing file. It checks when Sap shares, delegates or refuses, including on retries. It compares checkout bytes, staged edits, ignored builds and branch registrations after each action.
 
 All four models check the registered worktrees, file contents and absence of leftover private stages after every step.

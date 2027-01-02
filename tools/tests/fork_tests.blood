@@ -1,5 +1,183 @@
 namespace tools
 
+test "batch fork freezes one build and two edit layers for independent agents" {
+    provide { std.sys.Host, std.os.Libc, Darwin } {
+        for format in ["sha1", "sha256"] {
+            let tmp = std.r#test.TempDir.with_prefix("sap-batch-")?
+            defer tmp.close()?
+            let r = seed(tmp.path(), format)?
+            let _ = r.git(["config", "--local", "sap.include", "cache"])?
+            std.sys.Fs.make_dir_all("${r.dir}/cache/build")?
+            put("${r.dir}/cache/build/data", "before")?
+            std.sys.Fs.symlink("build/data", "${r.dir}/cache/link")?
+            put("${r.dir}/file", "staged\0data")?
+            let _ = r.git(["add", "file"])?
+            put("${r.dir}/file", "working\0data")?
+            put("${r.dir}/extra", "untracked")?
+            std.sys.Fs.remove("${r.dir}/dir/tool")?
+            let index = std.sys.Fs.read("${r.dir}/.git/index")?
+            // Change the donor build on first registration. Later checkouts
+            // must still use the original build and never copy another agent.
+            let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" worktree add --no-checkout "*) echo changed >cache/build/data ;;
+esac"#, ["fork", "-b", "try/b", "--untracked", "-b", "try/a", "-b", "try/c", "--print-path"])?
+            assert out.status is .Code { code: 0 }
+            let root = std.sys.Fs.resolve(r.dir)?
+            assert out.stdout == "$root-try-b\n$root-try-a\n$root-try-c\n"
+            for name in ["b", "a", "c"] {
+                let dst = r.at("$root-try-$name")
+                compare_fork(r, dst)?
+                assert dst.git(["branch", "--show-current"])? == "try/$name\n"
+                assert text("${dst.dir}/extra")? == "untracked"
+                assert text("${dst.dir}/cache/link")? == "before"
+                assert std.sys.Fs.read_link("${dst.dir}/link")? == "file"
+                assert allocation("${dst.dir}/keep")?.clone_id == allocation("$root/keep")?.clone_id
+                put("${dst.dir}/cache/build/data", "after")?
+                put("${dst.dir}/file", "edit")?
+                let _ = dst.git(["add", "file"])?
+            }
+            assert text("$root/cache/link")? == "changed\n"
+            assert text("$root/file")? == "working\0data"
+            assert std.sys.Fs.read("$root/.git/index")? == index
+            assert matching("$root/.git", "sap-stage-")?.is_empty()
+        }
+    }
+}
+
+test "batch fork preflights every sibling before creating any branch" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-invalid-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        put("${r.dir}-taken", "keep")?
+        for name in ["main", "main/sub", "bad..ref", "try-a", "try/a", "try", "try/a/sub", "taken", "--detach"] {
+            let out = execute(r.command("git", ["sap", "fork", "-b", "try/a", "-b", name.clone(), "--print-path"]), true)?
+            assert out.stdout.is_empty()
+            assert r.git(["branch", "--format=%(refname:short)"])? == "main\n"
+            assert !std.sys.Fs.exists("${r.dir}-try-a")?
+            assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+        }
+        assert text("${r.dir}-taken")? == "keep"
+        let _ = r.reject(["sap", "fork", "-b", "a", "-b", "b", "../wt"])?
+        let _ = r.reject(["sap", "fork", "-b", "a", "-b", "b", "--from", "HEAD"])?
+        let _ = r.reject(["sap", "fork", "-b", "a", "-b", "b", "--include", "missing"])?
+        assert r.git(["branch", "--format=%(refname:short)"])? == "main\n"
+    }
+}
+
+test "batch fork retains a contested install but discards the unused snapshot" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-contested-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        r.env.insert("SECOND", "${r.dir}-two")
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" worktree add --no-checkout -b two "*)
+        "$REAL_GIT" "$@"
+        echo other >"$SECOND/file"
+        exit 0 ;;
+esac"#, ["fork", "-b", "one", "-b", "two", "-b", "three", "--print-path"])?
+        assert out.status is .Code { code: 1 } && out.stdout.is_empty()
+        let retained = matching("${r.dir}/.git", "sap-stage-")?
+        assert retained.len() == 1 && out.stderr.contains(retained[0])
+        assert out.stderr.contains("kept 1 completed") && out.stderr.contains("${r.dir}-one")
+        assert text("${retained[0]}/tree/file")? == "one\n"
+        assert text("${r.dir}-two/file")? == "other\n"
+        assert r.git(["branch", "--format=%(refname:short)"])? == "main\none\ntwo\n"
+        assert !std.sys.Fs.exists("${r.dir}-three")?
+    }
+}
+
+test "batch fork keeps its frozen snapshot through later edits and index refreshes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-race-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" worktree add --no-checkout "*)
+        "$REAL_GIT" "$@"
+        echo edited >file
+        "$REAL_GIT" status --porcelain >/dev/null
+        exit 0 ;;
+esac"#, ["fork", "-b", "one", "-b", "two", "-b", "three", "--print-path"])?
+        assert out.status is .Code { code: 0 }
+        assert !out.stderr.contains("kept")
+        assert text("${r.dir}-one/file")? == "one\n" && text("${r.dir}/file")? == "edited\n"
+        assert text("${r.dir}-three/file")? == "one\n"
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
+test "batch fork rejects loose ref aliases and prefix conflicts before registration" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-alias-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["branch", "Top"])?
+        if std.sys.Fs.exists("${r.dir}/.git/refs/heads/top")? {
+            for name in ["top", "top/sub"] { let _ = r.reject(["sap", "fork", "-b", "ok", "-b", name.clone()])? }
+            let _ = r.reject(["sap", "fork", "-b", "ok", "-b", "OK/sub"])?
+        }
+        let _ = r.git(["branch", "café"])?
+        let _ = r.reject(["sap", "fork", "-b", "ok", "-b", "café"])?
+        assert r.git(["branch", "--list", "ok"])?.is_empty()
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
+test "batch fork from a linked worktree handles reftable and explicit includes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-linked-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let _ = r.git(["refs", "migrate", "--ref-format=reftable"])?
+        let _ = r.git(["worktree", "add", "-d", "../linked"])?
+        let linked = r.at(tmp.join("linked")?)
+        std.sys.Fs.create_dir("${linked.dir}/cache")?
+        put("${linked.dir}/cache/data", "linked")?
+        let _ = linked.git(["sap", "fork", "-b", "one", "-b", "two", "--include", "cache"])?
+        assert text("${linked.dir}-one/cache/data")? == "linked"
+        assert text("${linked.dir}-two/cache/data")? == "linked"
+    }
+}
+
+test "batch fork reports completed paths only on stderr on late cancellation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-cancel-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" worktree add --no-checkout -b two "*)
+        "$REAL_GIT" "$@"
+        kill -TERM "$PPID"
+        exit 0 ;;
+esac"#, ["fork", "-b", "one", "-b", "two", "--print-path"])?
+        assert out.status is .Code { code: 143 } && out.stdout.is_empty()
+        assert out.stderr.contains("kept 2 completed") && out.stderr.contains("${r.dir}-two")
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
+test "batch fork rechecks HEAD before a later registration" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("sap-batch-head-")?
+        defer tmp.close()?
+        let r = seed(tmp.path())?
+        let original = r.rev()?
+        let out = intercept(r, tmp.path(), r#"case " $* " in
+    *" worktree add --no-checkout -b one "*)
+        "$REAL_GIT" "$@"
+        "$REAL_GIT" commit -qm advanced --allow-empty
+        exit 0 ;;
+esac"#, ["fork", "-b", "one", "-b", "two", "--print-path"])?
+        assert out.status is .Code { code: 1 } && out.stdout.is_empty()
+        assert out.stderr.contains("kept 1 completed") && out.stderr.contains("HEAD moved")
+        assert r.rev("one")? == original && r.rev()? != original
+        assert r.git(["branch", "--list", "two"])?.is_empty()
+        assert matching("${r.dir}/.git", "sap-stage-")?.is_empty()
+    }
+}
+
 // Compare the two layers independently, including binary patches, rather
 // than checking only the final file or the two-letter status code.
 priv fn compare_fork(src: Run, dst: Run)

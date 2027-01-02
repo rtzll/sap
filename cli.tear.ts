@@ -268,9 +268,10 @@ export const branching = test<BranchAction, BranchState, { repo: typeof history 
 
 // Each successful fork freezes two distinct layers. A later source edit
 // must leave every existing copy alone, including its untracked selection.
-type Layers = { staged: string, working: string, extra: string | null }
+type Layers = { staged: string, working: string, extra: string | null, cache: boolean, branch: string }
 type ForkAction =
   | { op: "fork", slot: number, extra: boolean }
+  | { op: "batch", slots: number[], extra: boolean, cache: boolean }
   | { op: "write" | "write-extra" | "stage" | "restore" | "remove", slot: number }
 type ForkState = { slots: (Layers | null)[], writes: number }
 
@@ -280,16 +281,30 @@ function openForks(dir: string) {
   const note = "src/note"
   const { cwd, git, run, commit, dirtySource, close } = repository(dir, note)
   mkdirSync(`${cwd}/src`)
+  writeFileSync(`${cwd}/.gitignore`, "cache/\n")
   for (const name of ["a", "b", "c"]) writeFileSync(`${cwd}/src/${name}`, name)
   commit("base")
   dirtySource()
   writeFileSync(`${cwd}/src/extra`, "private")
-  const dirs = [cwd, ...[1, 2, 3].map(i => resolve(cwd, `../agent-${i}`))]
+  mkdirSync(`${cwd}/cache`)
+  writeFileSync(`${cwd}/cache/data`, "build")
+  git("config", "--local", "sap.include", "cache")
+  const dirs = [cwd, ...[1, 2, 3].map(i => `${cwd}-agent-${i}`)]
   let version = 0
   let unchanged = true
   return {
     close,
     act(a: ForkAction) {
+      if (a.op === "batch") {
+        const index = readFileSync(`${cwd}/.git/index`)
+        const branches = a.slots.flatMap(i => ["-b", `agent/${i}`])
+        const result = run("sap", "fork", ...branches, "--print-path",
+          ...(a.extra ? ["--untracked"] : []), ...(a.cache ? [] : ["--no-include"]))
+        const paths = a.slots.map(i => `${dirs[i]}\n`).join("")
+        unchanged &&= readFileSync(`${cwd}/.git/index`).equals(index) &&
+          result.stdout.toString() === (result.success ? paths : "")
+        return result.success
+      }
       const target = dirs[a.slot]
       switch (a.op) {
         case "fork": {
@@ -303,7 +318,12 @@ function openForks(dir: string) {
         case "write-extra": writeFileSync(`${target}/src/extra`, `extra-${++version}`); return true
         case "stage": return run("-C", target, "add", note).success
         case "restore": return run("-C", target, "restore", note).success
-        case "remove": return run("sap", "remove", "--force", target).success
+        case "remove": {
+          const branch = git("-C", target, "branch", "--show-current").trim()
+          git("sap", "remove", "--force", target)
+          if (branch) git("branch", "-D", branch)
+          return true
+        }
       }
     },
     observe() {
@@ -313,7 +333,10 @@ function openForks(dir: string) {
           working: readFileSync(`${root}/${note}`, "utf8"),
           staged: git("-C", root, "show", `:${note}`),
           extra: existsSync(`${root}/src/extra`) ? readFileSync(`${root}/src/extra`, "utf8") : null,
+          cache: existsSync(`${root}/cache/data`) && readFileSync(`${root}/cache/data`, "utf8") === "build",
+          branch: git("-C", root, "branch", "--show-current").trim(),
         } : null),
+        heads: git("for-each-ref", "--format=%(refname:short)", "refs/heads").trim().split("\n"),
         registered: git("worktree", "list", "--porcelain", "-z").split("\0").filter(s => s.startsWith("worktree ")).length,
         stages: readdirSync(`${cwd}/.git`).filter(name => name.startsWith("sap-stage-")),
       }
@@ -330,9 +353,14 @@ const forkRepo = host({
 
 export const forks = test<ForkAction, ForkState, { repo: typeof forkRepo }>({
   id: "sap-forks", maxSteps: 14, hosts: { repo: forkRepo },
-  state: () => ({ slots: [{ staged: "staged", working: "unstaged", extra: "private" }, null, null, null], writes: 0 }),
+  state: () => ({ slots: [{ staged: "staged", working: "unstaged", extra: "private", cache: true, branch: "main" }, null, null, null], writes: 0 }),
   choices({ state: s }) {
     const options: Choice<ForkAction>[] = []
+    for (const slots of [[2, 1], [1, 3], [3, 2, 1]]) {
+      for (const extra of [true, false]) for (const cache of [true, false]) {
+        options.push(choice({ op: "batch", slots, extra, cache }, slots.every(i => !s.slots[i]) ? 4 : 1))
+      }
+    }
     s.slots.forEach((current, slot) => {
       if (slot) {
         for (const extra of [true, false]) options.push(choice({ op: "fork", slot, extra }, current ? 1 : 5))
@@ -350,11 +378,19 @@ export const forks = test<ForkAction, ForkState, { repo: typeof forkRepo }>({
   },
   act(w, a) { w.hosts.repo.send(a) },
   reply({ state: s }, { action: a }, ok) {
+    if (a.op === "batch") {
+      expect(ok, "all-destinations-free").toEqual(a.slots.every(i => s.slots[i] === null))
+      const source = s.slots[0]!
+      if (ok) for (const i of a.slots) {
+        s.slots[i] = { ...source, extra: a.extra ? source.extra : null, cache: a.cache, branch: `agent/${i}` }
+      }
+      return
+    }
     const slot = s.slots[a.slot]
     if (a.op === "fork") {
       expect(ok, "only-new-paths").toEqual(slot === null)
       const source = s.slots[0]!
-      if (ok) s.slots[a.slot] = { ...source, extra: a.extra ? source.extra : null }
+      if (ok) s.slots[a.slot] = { ...source, extra: a.extra ? source.extra : null, branch: "" }
       return
     }
     assert(ok === true, a.op)
@@ -366,6 +402,8 @@ export const forks = test<ForkAction, ForkState, { repo: typeof forkRepo }>({
   },
   check({ state: s, snapshots: { repo: actual }, collect }) {
     expect(actual.slots, "copies-and-indexes").toEqual([...s.slots])
+    expect(actual.heads, "no-stray-branches").toEqual(s.slots.flatMap(slot => slot?.branch ? [slot.branch] : []).sort())
+    if (s.slots.slice(1).filter(slot => slot?.branch).length >= 2) collect("batch")
     expect(actual.registered, "registrations").toEqual(s.slots.filter(Boolean).length)
     assert(actual.unchanged, "source-index-and-print-path")
     expect(actual.stages, "no-leaked-stage").toEqual([])

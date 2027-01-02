@@ -35,15 +35,15 @@ dir=$(git sap new -b fix/ui --print-path) && cd "$dir"
 
 ## Fork unfinished work
 
-With Sap 0.3.0 or later, you can try three approaches to the same unfinished fix. Pause edits, staging and builds until all three commands finish. Run them from your original worktree:
+Try three approaches to the same unfinished fix. Pause edits, staging and builds until the command finishes. Run it from your original worktree:
 
 ```sh
-git sap fork -b try/one
-git sap fork -b try/two
-git sap fork -b try/three
+git sap fork -b try/one -b try/two -b try/three
 ```
 
-Each command creates one worktree at your current `HEAD`. If you staged part of a file and kept editing, each copy starts with the same `git diff --cached` and `git diff`. You can edit, stage or commit independently. Your original files and index stay in place.
+Sap prepares one snapshot at your current `HEAD` and creates a sibling worktree for each new branch. If you staged part of a file and kept editing, each copy starts with the same `git diff --cached` and `git diff`. You can edit, stage or commit independently. Your original files and index stay in place.
+
+With multiple branches, omit the path. `--print-path` prints one absolute path per branch in order after all succeed. If registration fails partway through, Sap keeps completed worktrees and lists them on stderr. Inspect `git sap list` and `git branch` before retrying.
 
 Use `--untracked` to bring along non-ignored untracked files, or `--include target` for an ignored build. Check for secrets first. Choose a new folder outside the original worktree on the same APFS volume. [Fork safety and limitations](docs/development.md#forking-unfinished-work)
 

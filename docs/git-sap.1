@@ -28,6 +28,12 @@
 .Op Fl Fl include Ar dir
 .Op Fl Fl print-path
 .Nm git sap fork
+.Fl b Ar branch
+.Fl b Ar branch ...
+.Op Fl Fl untracked
+.Op Fl Fl include Ar dir
+.Op Fl Fl print-path
+.Nm git sap fork
 .Fl Fl detach
 .Ar path
 .Op Fl Fl untracked
@@ -76,13 +82,19 @@ to work without a branch.
 Sap delegates unsupported checkouts to Git unless you requested
 .Fl Fl include .
 .It Cm fork
-Create one worktree at the current HEAD.
+Create one or more worktrees at the current HEAD.
 Copy staged and unstaged changes separately, including partially staged files.
 Use
 .Fl b
 for a new branch or
 .Fl Fl detach
 with an explicit path.
+Repeat
+.Fl b
+without a path to create sibling worktrees from one private snapshot.
+If registration stops partway through, Sap keeps completed worktrees
+and lists them on standard error.
+Inspect the branches and worktrees before retrying.
 Choose a new folder outside the source worktree on the same APFS volume.
 Pause edits and builds first: the copy is not atomic.
 Sap skips prewarmed checkouts and stops if it cannot preserve the changes.
@@ -142,7 +154,7 @@ Cannot be combined with
 .Fl Fl include .
 .It Fl Fl print-path
 For the checkout forms above, reserve standard output for one absolute
-path followed by a newline after success.
+path per worktree followed by a newline after all succeed, in branch order.
 Paths containing line breaks are rejected.
 Check the exit status before using the path.
 .El

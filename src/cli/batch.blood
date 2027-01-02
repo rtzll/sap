@@ -1,0 +1,162 @@
+namespace sap
+
+priv fn batch_names(args: Vec<str>) -> Vec<str> fails { Problem } {
+    let names: Vec<str> = []
+    if args.len() % 2 != 0 { fail Problem { why: "repeat -b <branch> without a path" } }
+    for i in 0..args.len() / 2 {
+        let name: view str = args[2 * i + 1]
+        if args[2 * i] != "-b" || name.is_empty() || name.starts_with("-") {
+            fail Problem { why: "repeat -b <branch> without a path" }
+        }
+        for other in names {
+            if name == other || name.starts_with("$other/") || other.starts_with("$name/") {
+                fail Problem { why: "conflicting branch names: $name and $other" }
+            }
+        }
+        names.push(name.to_owned())
+    }
+    move names
+}
+
+// Probe the actual filesystem's case and normalization rules. All inferred
+// folders are siblings on the same volume as the private stage.
+priv fn batch_paths(repo: Repo, names: Vec<str>, stage: Stage) -> Vec<str>
+    needs { Checkout } fails { Problem, std.sys.IoError } {
+    let refs = capture(git(["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"]))?
+    let loose_refs = capture(git(["rev-parse", "--show-ref-format"]))? != "reftable\n"
+    let existing = refs.split_views("\n")
+    let paths: Vec<str> = []
+    std.sys.Fs.create_dir("${stage.dir}/names")?
+    let probe = "${stage.dir}/refs"
+    std.sys.Fs.create_dir(probe)?
+    for name in names {
+        if one_line(capture(git(["check-ref-format", "--branch", name.clone()]))?)? != name {
+            fail Problem { why: "use a literal branch name: $name" }
+        }
+        for other in existing {
+            if name == other || name.starts_with("$other/") || other.starts_with("$name/") {
+                fail Problem { why: "branch '$name' conflicts with existing branch '$other'" }
+            }
+        }
+        // Text comparisons cover packed refs. A loose ref can also collide
+        // with a differently cased or normalized file or ancestor on APFS.
+        if loose_refs {
+            let loose = "${repo.common}/refs/heads/$name"
+            let absent = try std.sys.Fs.lstat(loose)
+            if !(absent is .Err(std.sys.IoError { kind: .NotFound, .. })) {
+                fail Problem { why: "branch '$name' conflicts with a loose ref or directory" }
+            }
+            let ref = "$probe/$name"
+            let parent = std.path.parent_view(ref) ?? fail Problem { why: "invalid branch name" }
+            std.sys.Fs.make_dir_all(parent.to_owned()) catch {
+                std.sys.IoError { .. } => fail Problem { why: "conflicting branch name: $name" },
+            }
+            let fd = std.sys.Fs.open(ref, .CreateNew) catch {
+                std.sys.IoError { .. } => fail Problem { why: "conflicting branch name: $name" },
+            }
+            std.sys.Fs.close(move fd)?
+        }
+        let path = sibling(repo.root, name)
+        let leaf = std.path.file_name_view(path) ?? fail Problem { why: "invalid sibling path" }
+        std.sys.Fs.create_dir("${stage.dir}/names/$leaf") catch {
+            std.sys.IoError { .. } => fail Problem { why: "duplicate or invalid fork destination: $path" },
+        }
+        check_destination(path, true, true)?
+        let req = Request { path, contents: .Tracked, start: .Head, detached: false, print_path: false }
+        let dest = preflight(req, repo)?
+        check_registration(repo.common, dest, 0)?
+        check_post_checkout(repo.hooks, dest)?
+        paths.push(move dest)
+    }
+    move paths
+}
+
+// Only clone a finished private snapshot. No agent can have changed it
+// through an earlier checkout; no Git metadata from the donor is copied.
+priv fn copy_snapshot(repo: Repo, source: Stage) -> Stage
+    needs { Checkout } fails { Problem, std.sys.IoError } {
+    let copy = scratch(repo)?
+    errdefer discard(copy)
+    let tree = open_dir(source.tree) ?? fail Problem { why: "cannot open fork snapshot" }
+    defer tree.close_quiet()
+    clone_fd(tree.raw_fd(), copy.tree) catch {
+        std.os.Errno { code } => fail Problem { why: "cannot clone fork snapshot (errno $code)" },
+    }
+    if !clone_file(source.index, copy.index)? { fail Problem { why: "cannot clone fork index" } }
+    move copy
+}
+
+priv fn discard_batch(stages: Vec<Stage>) needs { std.sys.Fs, std.sys.Stdio } {
+    for stage in stages { discard(stage) }
+}
+
+priv fn publish_batch(args: Vec<str>, dirs: Vec<str>, saved: bool, contents: Contents,
+                      print_path: bool, started: Timer, watcher: std.sys.SignalWatcher)
+    -> u8 needs { Checkout } fails { Problem, std.sys.IoError, Cancelled } {
+    let timings = started
+    let names = batch_names(args)?
+    let (repo, _) = source()?
+    let stages: Vec<Stage> = [scratch(repo)?]
+    // Pop only when handing a stage to registered(). From that point a
+    // failure may leave the only copy of a user's work in that directory.
+    defer discard_batch(stages)
+    let paths = batch_paths(repo, names, stages[0])?
+    let (state, counts) = prepare_fork(repo, stages[0], contents, watcher, mut timings)?
+    if !dirs.is_empty() { include_dirs(repo, stages[0], dirs, paths[0], watcher)? }
+    check_fork_links(stages[0], state.files)?
+    let snapshot = Option.Some(move state)
+    for _ in 1..paths.len() {
+        check_signal(watcher)?
+        let copy = copy_snapshot(repo, stages[0])?
+        stages.push(move copy)
+    }
+    mark(mut timings, "fork-copies")
+    let completed = 0u64
+    let success = false
+    defer {
+        if completed > 0 && !success {
+            std.sys.Stdio.eprintln("sap: kept $completed completed worktrees:")
+            for i in 0..completed { std.sys.Stdio.eprintln(paths[i]) }
+        }
+    }
+    for i in 0..paths.len() {
+        let dest = paths[i].clone()
+        let req = Request { path: dest, start: .Head, contents, print_path, detached: false, saved_includes: saved }
+        let (lock, key) = registration_lock(repo.common, watcher)?
+        let stage = {
+            errdefer std.sys.Fs.close_quiet(move lock)
+            revalidate(req, mut repo, stages[stages.len() - 1], dest, dirs, snapshot)?
+            check_signal(watcher)?
+            stages.pop() ?? fail Problem { why: "missing fork stage" }
+        }
+        let argv: Vec<str> = ["-b", names[i].clone(), dest.clone()]
+        let code = registered(repo, stage, dest, argv, .Register, move lock, key, counts, mut timings, req) catch {
+            Problem { why } => fail Problem { why: "$why. Inspect $dest and ${stage.dir} before retrying." },
+            std.sys.IoError { path, kind } =>
+                fail Problem { why: "$path: ${kind.message()}. Inspect $dest and ${stage.dir} before retrying." },
+        }
+        if code != 0 { return code }
+        completed += 1
+        // All copies are now independent of the source. A status refresh
+        // or later edit cannot invalidate the frozen index and files.
+        snapshot = .None
+        check_signal(watcher)?
+        if !print_path { std.sys.Stdio.eprintln("sap: $dest") }
+    }
+    if print_path { std.sys.Stdio.write_out("${std.text.join(paths, "\n")}\n")? }
+    success = true
+    0
+}
+
+priv fn batch_fork(args: Vec<str>, dirs: Vec<str>, saved: bool, contents: Contents,
+                   print_path: bool, timings: Timer) -> u8 needs { Checkout } fails { Problem, std.sys.IoError } {
+    if enabled("SAP_NO_CLONE") { fail Problem { why: "fork requires cloning; SAP_NO_CLONE=1 is set" } }
+    let watcher = std.sys.Signals.open([.Int, .Hup, .Term])?
+    defer watcher.close()?
+    let prefix = if saved { "fork with local sap.include (use --no-include to skip)" } else { "fork" }
+    publish_batch(args, dirs, saved, contents, print_path, timings, watcher) catch {
+        Cancelled { code } => code,
+        Problem { why } => fail Problem { why: "$prefix: $why" },
+        std.sys.IoError { path, kind } => fail Problem { why: "$prefix: $path: ${kind.message()}" },
+    }
+}
